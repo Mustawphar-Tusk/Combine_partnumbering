@@ -40,7 +40,7 @@
     {"sheet": "1500 Pricing", "description_contains": "Adder for Performance Testing", "component_code": "PERFORMANCE_TESTING", "condition_fields": ["Performance Testing"]},
     {"sheet": "1500 Pricing", "description_contains": "Adder for Vibration Testing", "component_code": "VIBRATION_TESTING", "condition_fields": ["Vibration Testing"]},
     {"sheet": "1500 Pricing", "description_contains": "Adder for Sound Level Testing", "component_code": "SOUND_LEVEL_TESTING", "condition_fields": ["Vibration Testing"]},
-    {"sheet": "1500 Pricing", "description_contains": "Adder for C-Face Adaptor", "component_code": "C_FACE_ADAPTOR", "condition_fields": ["Frame Size", "C-Face Adaptor"]},
+    {"sheet": "1500 Pricing", "description_contains": "Adder for C-Face Adaptor", "component_code": "C_FACE_ADAPTOR", "condition_fields": ["C-Face Adaptor"], "_note": "The block's Frame Size column (DT) is empty in Rev0.4, so the adder is keyed by size + C-Face Adaptor only."},
 
     {"sheet": "5500 Pricing", "description_contains": "Adder for Shaft Sleeve", "component_code": "SLEEVE", "condition_fields": ["Sleeve"]},
     {"sheet": "5500 Pricing", "description_contains": "Adder for Tailpipe", "component_code": "TAILPIPE", "condition_fields": ["Pump Material", "Wetted Hardware", "Tailpipe Length"]},
@@ -55,6 +55,13 @@
     {"sheet": "All Series Pricing", "description_contains": "Adder for Pump Elastomers", "component_code": "PUMP_ELASTOMERS", "condition_fields": ["Pump Elastomers"]},
     {"sheet": "All Series Pricing", "description_contains": "Adder for Hydrotest Certificate", "component_code": "HYDROTEST_CERTIFICATE", "condition_fields": ["Hydrotest Certificate"]},
     {"sheet": "All Series Pricing", "description_contains": "Dynamically Balanced Impeller", "component_code": "IMPELLER_BALANCE", "condition_fields": ["Impeller Balance"]}
+  ],
+  "_series_less_scope_note": "Blocks without a Series column are published under these series (first matching rule wins). Used by scripts/merge_rev04_over_price_estimator.py. Engineering: All Series Pricing / Pump Elastomers applies to every Fybroc series.",
+  "series_less_scope": [
+    {"sheet": "1500 Pricing", "series": ["1500"]},
+    {"sheet": "5500 Pricing", "series": ["5500"]},
+    {"sheet": "All Series Pricing", "component_code": "PUMP_ELASTOMERS", "series": "ALL"},
+    {"sheet": "All Series Pricing", "series": ["1500", "5500"]}
   ],
   "phase_b_motor_tables": [
     {"sheet": "1500 Motors", "component_code": "MOTOR", "series": "1500"},

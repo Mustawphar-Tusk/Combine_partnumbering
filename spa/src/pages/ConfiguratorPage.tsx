@@ -652,7 +652,8 @@ function SpecPlate({ resolved }: { resolved: ResolveResponse | null }) {
   // Split the authoritative PN into its hyphen-delimited segments for the plate.
   const segs = resolved.part_number.split("-");
   const priced = resolved.component_pricing.filter((c) => c.status === "found").length;
-  const cf = resolved.component_pricing.length - priced;
+  const na = resolved.component_pricing.filter((c) => c.status === "N/A").length;
+  const cf = resolved.component_pricing.length - priced - na;
   return (
     <div className="plate">
       <h3>Specification</h3>
@@ -669,7 +670,9 @@ function SpecPlate({ resolved }: { resolved: ResolveResponse | null }) {
       <div className="plate-foot">
         <span>SKU <b>{resolved.sku}</b></span>
         <span>Total (priced) <b>{money(resolved.total_price)}</b></span>
-        <span>Components <b>{priced} priced{cf ? ` · ${cf} C/F` : ""}</b></span>
+        <span>
+          Components <b>{priced} priced{cf ? ` · ${cf} C/F` : ""}{na ? ` · ${na} N/A` : ""}</b>
+        </span>
       </div>
     </div>
   );

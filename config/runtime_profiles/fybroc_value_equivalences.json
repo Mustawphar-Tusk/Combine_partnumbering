@@ -411,5 +411,25 @@
         "-"
       ]
     }
+  },
+  "pricing_only_description": "Groups that bridge the selectable vocabulary to the Rev0.4 price-table vocabulary. Read ONLY by the pricing lookup in src/api/v2_routes.py; the configuration engine reads 'fields' alone, so these never change what can be selected.",
+  "pricing_only_fields": {
+    "COUPLING_GUARD": {
+      "equivalence_groups": [
+        {"canonical_key": "BY_OTHERS", "values": ["By_Others", "No Coupling Guard"]}
+      ]
+    },
+    "COUPLING_OPTION": {
+      "equivalence_groups": [
+        {"canonical_key": "BY_OTHERS", "values": ["By_Others", "No Coupling"]},
+        {"canonical_key": "FYBROC_SUPPLIED", "values": ["Supplied_by_Fybroc", "Coupling Included"]}
+      ]
+    },
+    "CYCLONE_SEPARATOR": {
+      "equivalence_groups": [
+        {"canonical_key": "NOT_INCLUDED", "values": ["Not_Supplied_by_Fybroc", "Not Included"]},
+        {"canonical_key": "INCLUDED", "values": ["Supplied by Fybroc", "By Fybroc"]}
+      ]
+    }
   }
 }

@@ -55,6 +55,8 @@ _EQUIV_FIELD_ALIAS = {
     "CYCLONE_SEPERATOR": "CYCLONE_SEPARATOR",   # runtime SFO field code (misspelled) -> profile
     "CYCLONE_SEPARATOR": "CYCLONE_SEPARATOR",
     "IMPELLER_SLEEVE": "IMPELLER_SLEEVE",
+    "BASEPLATEHARDWARE": "BASEPLATE_HARDWARE",
+    "F_COUPLING_OPTION": "COUPLING_OPTION",
 }
 
 
@@ -84,7 +86,12 @@ def _value_equivalence_map(family_upper: str) -> dict[str, dict[str, set]]:
     except Exception:
         return {}
     out: dict[str, dict[str, set]] = {}
-    for field_code, cfg in (data.get("fields") or {}).items():
+    # "pricing_only_fields" holds groups that bridge the selectable vocabulary to
+    # the PRICE-TABLE vocabulary only. The config engine reads "fields" alone, so
+    # these never change configuration behaviour.
+    sections = list((data.get("fields") or {}).items()) + list(
+        (data.get("pricing_only_fields") or {}).items())
+    for field_code, cfg in sections:
         field_map: dict[str, set] = {}
         prefix_aliases: list[tuple[str, set]] = []  # (prefix, member_set) for '*' values
         for group in cfg.get("equivalence_groups", []):
@@ -99,7 +106,9 @@ def _value_equivalence_map(family_upper: str) -> dict[str, dict[str, set]]:
         for prefix, member_set in prefix_aliases:
             field_map.setdefault(("prefix:" + prefix), set()).update(member_set)
         if field_map:
-            out[field_code] = field_map
+            merged = out.setdefault(field_code, {})
+            for k, v in field_map.items():
+                merged.setdefault(k, set()).update(v)
     return out
 
 
@@ -2982,18 +2991,46 @@ async def resolve_configured_product(family: str, body: ResolveRequest, request:
         # components are priced vs still C/F. Order follows configuration flow.
         component_pricing: list[dict] = []
 
-        def _add_component(label, selection_value, amount=None, detail=None):
-            """Record a component in the tracking breakdown. amount=None => C/F.
-            selection_value is what the user chose for this component (shown so a
-            reviewer can see which selection drives the price / C/F)."""
+        def _add_component(label, selection_value, amount=None, detail=None, status=None):
+            """Record a component in the tracking breakdown. amount=None => C/F
+            (price determined by an application engineer), unless status='N/A'
+            (the source marks the option 'n/a' for this size: it cannot be
+            combined). selection_value is what the user chose for this component
+            (shown so a reviewer can see which selection drives the price / C/F)."""
             component_pricing.append({
                 "component": label,
                 "selection": (str(selection_value)
                               if selection_value not in (None, "") else None),
                 "amount": (float(amount) if amount is not None else None),
-                "status": ("found" if amount is not None else "C/F"),
+                "status": status or ("found" if amount is not None else "C/F"),
                 "detail": detail,
             })
+
+        def _record(label, selection_value, hit):
+            """Record a lookup result `hit` = (amount, detail, kind) or None.
+            kind: 'found' (priced; 0 = STD / no charge), 'cf' (C/F row) or 'na'
+            ('n/a' row: cannot be combined). None = no rule => C/F."""
+            if hit is None:
+                _add_component(label, selection_value, None)
+                return
+            amount, detail, kind = hit
+            if kind == "found":
+                pricing.append({"component": label, "amount": amount, "detail": detail})
+                _add_component(label, selection_value, amount, detail)
+            elif kind == "na":
+                _add_component(label, selection_value, None,
+                               "Not available for this size (n/a)", status="N/A")
+            else:
+                _add_component(label, selection_value, None, detail)
+
+        def _hit(row):
+            """(Amount, SourceOptionValue, PricingStatus, SourcePriceValue) -> hit."""
+            if row is None:
+                return None
+            if row[2] == "found" and row[0] is not None:
+                return float(row[0]), row[1], "found"
+            na = str(row[3] or "").strip().lower() in ("n/a", "na")
+            return None, row[1], ("na" if na else "cf")
 
         size_val = body.selections.get("ALT_SIZE") or body.selections.get("SIZE") or ""
         size_upper = size_val.upper()
@@ -3011,10 +3048,15 @@ async def resolve_configured_product(family: str, body: ResolveRequest, request:
         # VR-1A / VR-1V / BPO-DMA rows for a plain "vr-1" selection and overpriced
         # the base pump. We now build EXACT-anchored patterns per material and try
         # the most specific first; the broad direct pattern is only a last resort.
+        #
+        # Rev0.4 '1500 Pricing' B:E (base + material price) publishes the sheet's
+        # own material labels ("VR-1", "VR-1A", "VR-1_BPO/DMA", ...). Those are
+        # matched FIRST by exact normalized equality (case-insensitive, '_' == ' ').
         mat_patterns = []
         if material_display:
-            md = material_display.strip()
+            md = material_display.strip().replace("_", " ")
             is_bpo = "bpo/dma" in md
+            mat_patterns.append(md)                              # exact (Rev0.4 labels)
             # Map the SFO material to its exact published SourceOptionValue LIKE.
             # LIKE is case-insensitive here; '(' / '/' are literals in LIKE.
             if md == "vr-1":
@@ -3041,25 +3083,25 @@ async def resolve_configured_product(family: str, body: ResolveRequest, request:
             else:
                 mat_patterns.append(f"%{md.replace(' ', '%')}%")
 
-        # Base pump price - try each material pattern until one matches
+        # Base pump price - try each material pattern until one matches. A matched
+        # C/F or n/a row is final (no fallback to another material's price).
         base_row = None
         for mat_pattern in mat_patterns:
             base_row = cursor.execute("""
-                SELECT TOP 1 pr.Amount, pr.SourceOptionValue
+                SELECT TOP 1 pr.Amount, pr.SourceOptionValue, pr.PricingStatus, pr.SourcePriceValue
                 FROM price.PriceRule pr
                 JOIN price.PriceBookVersion pbv ON pbv.PriceBookVersionId = pr.PriceBookVersionId AND pbv.IsCurrent = 1
                 WHERE pr.ComponentCode = 'BASE_PUMP' AND pr.IsActive = 1
                   AND (pr.SeriesCode = ? OR pr.SeriesCode LIKE ?)
                   AND UPPER(pr.SourceSizeValue) LIKE ?
-                  AND LOWER(pr.SourceOptionValue) LIKE ?
+                  AND LOWER(REPLACE(pr.SourceOptionValue, '_', ' ')) LIKE ?
                 ORDER BY pr.Priority
             """, body.series, f"{body.series}%", f"{size_upper}%", mat_pattern).fetchone()
             if base_row:
                 break
 
         if base_row:
-            pricing.append({"component": "Base Pump", "amount": float(base_row[0]), "detail": base_row[1]})
-            _add_component("Base Pump", size_val, float(base_row[0]), base_row[1])
+            _record("Base Pump", size_val, _hit(base_row))
         else:
             # Fallback: any price for this size in this series family
             base_row2 = cursor.execute("""
@@ -3067,6 +3109,7 @@ async def resolve_configured_product(family: str, body: ResolveRequest, request:
                 FROM price.PriceRule pr
                 JOIN price.PriceBookVersion pbv ON pbv.PriceBookVersionId = pr.PriceBookVersionId AND pbv.IsCurrent = 1
                 WHERE pr.ComponentCode = 'BASE_PUMP' AND pr.IsActive = 1
+                  AND pr.PricingStatus = 'found'
                   AND (pr.SeriesCode = ? OR pr.SeriesCode LIKE ?)
                   AND UPPER(pr.SourceSizeValue) LIKE ?
                 ORDER BY pr.Priority
@@ -3077,16 +3120,113 @@ async def resolve_configured_product(family: str, body: ResolveRequest, request:
             else:
                 _add_component("Base Pump", size_val, None)
 
-        # Seal pricing
+        # ---- Multi-condition price lookup (Fybroc Rev0.4 tables) ----
+        # A Rev0.4 price table is keyed by several selection fields at once,
+        # stored as one price.PriceCondition row per field. A rule prices the
+        # config only if EVERY one of its conditions is satisfied by the resolved
+        # selections. Selection values are expanded with their pricing
+        # equivalence group (config/runtime_profiles/<family>_value_equivalences
+        # .json), so e.g. 'no coupling' matches the table's 'By_Others' row.
+        _equiv_map = _value_equivalence_map(family_upper)
+
+        def _norm(v) -> str:
+            return str(v or "").strip().lower().replace("_", " ")
+
+        def _equivalents(field_code: str, value) -> set[str]:
+            """Normalized value + every member of its equivalence group."""
+            out = {_norm(value)}
+            fm = _equiv_map.get(_EQUIV_FIELD_ALIAS.get(field_code, field_code), {})
+            nsel = _norm_equiv(value)
+            members = fm.get(nsel)
+            if not members:
+                for k, vs in fm.items():
+                    if k.startswith("prefix:") and nsel.startswith(k[len("prefix:"):]):
+                        members = vs
+                        break
+            for m in (members or ()):
+                out.add(_norm(str(m).rstrip("*")))
+            return out
+
+        def _derived_selection(field_code: str) -> str | None:
+            """Resolve a condition FieldCode to a value from the selections,
+            including derived fields the price tables use."""
+            sels = body.selections
+            fc = field_code.upper()
+            if fc == "SIZE":
+                return sels.get("ALT_SIZE") or sels.get("SIZE")
+            if fc in ("F_MOTORHPRPM",):
+                hp = sels.get("MOTOR_HP"); rpm = sels.get("MOTOR_RPM")
+                return f"{hp}-{rpm}" if hp and rpm else None
+            if fc in ("F_FRAME_SIZE",):
+                return sels.get("FRAME_SIZE")
+            if fc in ("F_COUPLING_OPTION",):
+                return sels.get("COUPLING_OPTION")
+            # default: same-named selection field
+            return sels.get(fc)
+
+        def _price_multi_condition(component_code: str, cond_fields: list[str]):
+            """Find a current PriceRule for this component+series whose EVERY
+            condition matches the resolved selections. Returns a hit
+            (amount, detail, kind) - see _record - or None if no rule matches.
+
+            The match is done entirely in SQL (no per-rule IN list, which would
+            overflow the 2100-parameter limit for large tables like TAILPIPE).
+            The resolved (field, normalized-value) pairs are passed as a JSON
+            array; a rule matches iff it has NO condition whose normalized value
+            is absent from that array. A priced row wins over a C/F / n/a row."""
+            sel_pairs = []
+            for fc in cond_fields:
+                v = _derived_selection(fc)
+                if v is None or str(v).strip() == "":
+                    # A required condition field has no selection value -> this
+                    # component cannot be priced for this config.
+                    return None
+                for ev in _equivalents(fc.upper(), v):
+                    sel_pairs.append({"f": fc.upper(), "v": ev})
+            sel_json = json.dumps(sel_pairs)
+            size_v = (body.selections.get("ALT_SIZE") or body.selections.get("SIZE") or "").upper()
+            row = cursor.execute("""
+                SELECT TOP 1 pr.Amount, pr.SourceOptionValue, pr.PricingStatus, pr.SourcePriceValue
+                FROM price.PriceRule pr
+                JOIN price.PriceBookVersion pbv ON pbv.PriceBookVersionId = pr.PriceBookVersionId AND pbv.IsCurrent = 1
+                WHERE pr.ComponentCode = ? AND pr.IsActive = 1
+                  AND (pr.SeriesCode = ? OR pr.SeriesCode LIKE ?)
+                  AND (pr.SourceSizeValue IS NULL OR UPPER(pr.SourceSizeValue) = ? OR UPPER(pr.SourceSizeValue) LIKE ?)
+                  AND NOT EXISTS (
+                      SELECT 1 FROM price.PriceCondition pc
+                      WHERE pc.PriceRuleId = pr.PriceRuleId
+                        AND NOT EXISTS (
+                            SELECT 1 FROM OPENJSON(?) WITH (f varchar(100) '$.f', v nvarchar(400) '$.v') s
+                            WHERE s.f = UPPER(pc.FieldCode)
+                              AND s.v = LOWER(REPLACE(LTRIM(RTRIM(pc.ComparisonValue)), '_', ' '))
+                        )
+                  )
+                ORDER BY CASE WHEN pr.PricingStatus = 'found' THEN 0 ELSE 1 END, pr.Priority
+            """, component_code, body.series, f"{body.series}%",
+                 size_v, f"{size_v}%", sel_json).fetchone()
+            return _hit(row)
+
+        # Seal pricing. Rev0.4 '1500 Pricing' BJ:BP keys the seal price by size +
+        # Seal Mfg + Seal Option + Seal Type + Seal Materials + Seal Elastomers
+        # (0 = no charge, C/F = application engineer). Series still on the
+        # retained Price-Estimator rows use the legacy single-value lookup.
         seal_type = body.selections.get("SEAL_TYPE", "")
-        # Dean seal is priced from cfg.DeanSealSpec in the Dean branch below.
+        _seal_hit = None
         if seal_type and family_upper != "DEAN":
+            _seal_hit = _price_multi_condition("SEAL", [
+                "SIZE", "SEAL_MFG", "SEAL_OPTION", "SEAL_TYPE",
+                "SEAL_MATERIALS", "SEAL_ELASTOMERS"])
+            if _seal_hit is not None:
+                _record("Seal", seal_type, _seal_hit)
+        # Dean seal is priced from cfg.DeanSealSpec in the Dean branch below.
+        if seal_type and family_upper != "DEAN" and _seal_hit is None:
             seal_pattern = f"%{seal_type[:10]}%"
             seal_row = cursor.execute("""
                 SELECT TOP 1 pr.Amount, pr.SourceOptionValue
                 FROM price.PriceRule pr
                 JOIN price.PriceBookVersion pbv ON pbv.PriceBookVersionId = pr.PriceBookVersionId AND pbv.IsCurrent = 1
                 WHERE pr.ComponentCode = 'SEAL' AND pr.IsActive = 1
+                  AND pr.PricingStatus = 'found'
                   AND (pr.SeriesCode = ? OR pr.SeriesCode LIKE ?)
                   AND LOWER(pr.SourceOptionValue) LIKE ?
                 ORDER BY pr.Priority
@@ -3258,269 +3398,125 @@ async def resolve_configured_product(family: str, body: ResolveRequest, request:
         else:
             _dean_priced = False
 
-        # ---- Rev0.4 Phase B: additional priced components (1500 & 5500) ----
-        # Each of these adder/component tables is keyed by series + size + one
-        # driving selection value; the published PriceRule denormalizes that
-        # driving value into SourceOptionValue. We look up the current price by
-        # ComponentCode + series + size + the selection value. A miss simply
-        # means the component isn't priced for this config (Contact Factory /
-        # not-yet-determined) and is skipped - the runtime default. Only series
-        # 1500 & 5500 have these priced (option 2b); other series no-op here.
+        # ---- Fybroc Rev0.4 single-value adders ----
+        # Each adder table is keyed by series + size + one driving selection; the
+        # published PriceRule denormalizes that value into SourceOptionValue.
+        # A 0 amount is the STD / no-charge option (included in the base price).
+        # A C/F row (or no row) shows C/F; an 'n/a' row shows N/A (cannot be
+        # combined with this size).
         #
-        # component_code -> (display label, selection field the price is keyed on)
+        # (component_code, display label, selection field(s) - first present wins)
         ADDER_COMPONENTS = [
-            ("SLEEVE", "Sleeve", "IMPELLER_SLEEVE"),
-            ("SHAFT_MATERIAL", "Shaft Material", "SHAFT_MATERIAL"),
-            ("GLAND_HARDWARE", "Gland Hardware", "GLAND_HARDWARE"),
-            ("POWER_FRAME_HARDWARE", "Power Frame Hardware", "POWER_FRAME_HARDWARE"),
-            ("BEARING_OPTION", "Bearing Option", "BEARING_OPTION"),
-            ("CASING_HARDWARE", "Casing Hardware", "CASING_HARDWARE"),
-            ("COUPLING_GUARD", "Coupling Guard", "COUPLING_GUARD"),
-            ("BASEPLATE_HARDWARE", "Baseplate Hardware", "FRAME_HARDWARE"),
-            ("FLANGE_TYPE", "Flange Type", "FLANGE_TYPE"),
-            ("CYCLONE_SEPARATOR", "Cyclone Separator", "CYCLONE_SEPERATOR"),
-            ("CASING_DRAINS", "Casing Drains", "CASING_DRAINS"),
-            ("SUCTION_DISCHARGE_TAPS", "Suction/Discharge Taps", "SUCTION_DISCHARGE_TAPS"),
-            ("SEAL_GUARD", "Seal Guard", "SEAL_GUARD"),
-            ("PERFORMANCE_TESTING", "Performance Testing", "PERFORMANCE_TESTING"),
-            ("VIBRATION_TESTING", "Vibration Testing", "VIBRATION_TESTING"),
-            ("SOUND_LEVEL_TESTING", "Sound Level Testing", "SOUND_LEVEL_TESTING"),
-            ("PUMP_ELASTOMERS", "Pump Elastomers", "PUMP_ELASTOMERS"),
-            ("HYDROTEST_CERTIFICATE", "Hydrotest Certificate", "HYDROTEST_CERTIFICATE"),
-            ("IMPELLER_BALANCE", "Impeller Balance", "IMPELLER_BALANCE"),
+            ("SLEEVE", "Sleeve", ("SLEEVE", "IMPELLER_SLEEVE")),
+            ("SHAFT_MATERIAL", "Shaft Material", ("SHAFT_MATERIAL",)),
+            ("GLAND_HARDWARE", "Gland Hardware", ("GLAND_HARDWARE",)),
+            ("POWER_FRAME_HARDWARE", "Power Frame Hardware", ("POWER_FRAME_HARDWARE",)),
+            ("BEARING_OPTION", "Bearing Option", ("BEARING_OPTION",)),
+            ("CASING_HARDWARE", "Casing Hardware", ("CASING_HARDWARE",)),
+            ("COUPLING_GUARD", "Coupling Guard", ("COUPLING_GUARD",)),
+            ("BASEPLATE_HARDWARE", "Baseplate Hardware",
+             ("BASEPLATEHARDWARE", "BASEPLATE_HARDWARE", "FRAME_HARDWARE")),
+            ("FLANGE_TYPE", "Flange Type", ("FLANGE_TYPE",)),
+            ("CYCLONE_SEPARATOR", "Cyclone Separator", ("CYCLONE_SEPERATOR", "CYCLONE_SEPARATOR")),
+            ("CASING_DRAINS", "Casing Drains", ("CASING_DRAINS",)),
+            ("SUCTION_DISCHARGE_TAPS", "Suction/Discharge Taps", ("SUCTION_DISCHARGE_TAPS",)),
+            ("SEAL_GUARD", "Seal Guard", ("SEAL_GUARD",)),
+            ("PERFORMANCE_TESTING", "Performance Testing", ("PERFORMANCE_TESTING",)),
+            ("VIBRATION_TESTING", "Vibration Testing", ("VIBRATION_TESTING",)),
+            ("SOUND_LEVEL_TESTING", "Sound Level Testing", ("SOUND_LEVEL_TESTING",)),
+            ("C_FACE_ADAPTOR", "C-Face Adaptor", ("C_FACE_ADAPTOR",)),
+            ("PUMP_ELASTOMERS", "Pump Elastomers", ("PUMP_ELASTOMERS",)),
+            ("HYDROTEST_CERTIFICATE", "Hydrotest Certificate", ("HYDROTEST_CERTIFICATE",)),
+            ("IMPELLER_BALANCE", "Impeller Balance", ("IMPELLER_BALANCE",)),
         ]
-
-        _equiv_map = _value_equivalence_map(family_upper)
 
         def _price_component(component_code: str, selection_value: str,
                              field_code: str | None = None):
-            """Return (amount, detail) for a component priced by series+size+value,
-            or None. Matches on the denormalized SourceOptionValue (case-insensitive,
-            underscores/spaces normalized).
+            """Return a hit (amount, detail, kind) for a component priced by
+            series + size + one value, or None if no rule matches. Matches on the
+            denormalized SourceOptionValue (case-insensitive, '_' == ' ').
 
-            The selectable option vocabulary can differ from the pricing vocabulary
-            (e.g. selection 'no suction discharge taps' vs priced 'Not_Supplied_by_
-            Fybroc'). We therefore try the raw selection value AND every value in its
-            equivalence group (config/runtime_profiles/<family>_value_equivalences.json,
-            keyed by field_code) so a selected option resolves to its priced row."""
+            The selectable vocabulary can differ from the pricing vocabulary
+            (e.g. selection 'no suction discharge taps' vs priced
+            'Not_Supplied_by_Fybroc'), so the raw selection AND every member of
+            its equivalence group are tried. A priced row wins over C/F / n/a."""
             if not selection_value:
                 return None
-            # Candidate values to try: the raw selection, plus any equivalence-group
-            # members for this field (the pricing vocabulary may use a different label).
-            candidates = [selection_value]
-            if field_code:
-                # The equivalence profile is keyed by the config field code, which
-                # differs from a couple of runtime SFO field codes.
-                _equiv_field = _EQUIV_FIELD_ALIAS.get(field_code, field_code)
-                _fm = _equiv_map.get(_equiv_field, {})
-                _nsel = _norm_equiv(selection_value)
-                equivs = _fm.get(_nsel)
-                if not equivs:
-                    # Try prefix aliases (a '*'-marked profile value whose prefix the
-                    # selection starts with, e.g. 'no suction discharge tap*' for
-                    # selection 'no suction discharge taps').
-                    for _k, _vs in _fm.items():
-                        if _k.startswith("prefix:") and _nsel.startswith(_k[len("prefix:"):]):
-                            equivs = _vs
-                            break
-                if equivs:
-                    # Deterministic order; raw selection first, then the rest.
-                    candidates += sorted(v for v in equivs
-                                         if _norm_equiv(v) != _norm_equiv(selection_value))
+            candidates = [selection_value] + sorted(
+                v for v in _equivalents(field_code or "", selection_value)
+                if v != _norm(selection_value))
             for cand in candidates:
                 v = str(cand).strip().lower()
-                # try exact-ish then space/underscore-insensitive LIKE
                 patterns = [v, v.replace(" ", "%"), v.replace("_", "%").replace(" ", "%")]
                 for pat in patterns:
                     row = cursor.execute("""
-                        SELECT TOP 1 pr.Amount, pr.SourceOptionValue
+                        SELECT TOP 1 pr.Amount, pr.SourceOptionValue, pr.PricingStatus, pr.SourcePriceValue
                         FROM price.PriceRule pr
                         JOIN price.PriceBookVersion pbv ON pbv.PriceBookVersionId = pr.PriceBookVersionId AND pbv.IsCurrent = 1
-                        WHERE pr.ComponentCode = ? AND pr.IsActive = 1 AND pr.PricingStatus = 'found'
+                        WHERE pr.ComponentCode = ? AND pr.IsActive = 1
                           AND (pr.SeriesCode = ? OR pr.SeriesCode LIKE ?)
                           AND UPPER(pr.SourceSizeValue) LIKE ?
                           AND LOWER(REPLACE(pr.SourceOptionValue,'_',' ')) LIKE ?
-                        ORDER BY pr.Priority
+                        ORDER BY CASE WHEN pr.PricingStatus = 'found' THEN 0 ELSE 1 END, pr.Priority
                     """, component_code, body.series, f"{body.series}%",
                          f"{size_upper}%", pat.replace("_", " ")).fetchone()
-                    if row and row[0] is not None:
-                        return float(row[0]), row[1]
+                    if row is not None:
+                        return _hit(row)
             return None
 
-        for comp_code, label, sel_field in (ADDER_COMPONENTS if not _dean_priced else []):
-            sel_val = body.selections.get(sel_field, "")
-            if not sel_val:
+        for comp_code, label, sel_fields in (ADDER_COMPONENTS if not _dean_priced else []):
+            sel_field = next((f for f in sel_fields if body.selections.get(f)), None)
+            if sel_field is None:
                 # The config does not select this component -> not applicable,
                 # so it is not part of this configuration's breakdown at all.
                 continue
-            priced = _price_component(comp_code, sel_val, field_code=sel_field)
-            if priced is not None:
-                pricing.append({"component": label, "amount": priced[0], "detail": priced[1]})
-                _add_component(label, sel_val, priced[0], priced[1])
-            else:
-                _add_component(label, sel_val, None)
+            sel_val = body.selections[sel_field]
+            _record(label, sel_val, _price_component(comp_code, sel_val, field_code=sel_field))
 
-        # ---- Rev0.4 Phase B: MULTI-CONDITION components (MOTOR/COUPLING/
-        # BASEPLATE/TAILPIPE) ----
-        # These price tables are keyed by several selection fields at once, stored
-        # as one price.PriceCondition row per field. A rule prices the config only
-        # if EVERY one of its conditions is satisfied by the resolved selections.
-        # We resolve each condition's value from the selections (with a couple of
-        # derived fields), case/space-insensitive. A miss => the component is not
-        # priced for this config (Contact Factory / not-yet-determined) and is
-        # skipped, which is the runtime default.
-        def _norm(v) -> str:
-            return str(v or "").strip().lower().replace("_", " ")
-
-        def _derived_selection(field_code: str) -> str | None:
-            """Resolve a condition FieldCode to a value from the selections,
-            including derived fields the price tables use."""
-            sels = body.selections
-            fc = field_code.upper()
-            if fc == "SIZE":
-                return sels.get("ALT_SIZE") or sels.get("SIZE")
-            if fc in ("F_MOTORHPRPM",):
-                hp = sels.get("MOTOR_HP"); rpm = sels.get("MOTOR_RPM")
-                return f"{hp}-{rpm}" if hp and rpm else None
-            if fc in ("F_FRAME_SIZE",):
-                return sels.get("FRAME_SIZE")
-            if fc in ("F_COUPLING_OPTION",):
-                return sels.get("COUPLING_OPTION")
-            # default: same-named selection field
-            return sels.get(fc)
-
-        def _price_multi_condition(component_code: str, label: str, cond_fields: list[str]):
-            """Find a current PriceRule for this component+series whose EVERY
-            condition matches the resolved selections; return (amount, detail).
-
-            The match is done entirely in SQL (no per-rule IN list, which would
-            overflow the 2100-parameter limit for large tables like TAILPIPE).
-            We pass the resolved (field, normalized-value) selections as a JSON
-            array; a rule matches iff it has NO condition whose normalized value
-            is absent from that array. Values are normalized the same way both
-            sides (lower, trim, '_'->' ')."""
-            # Build the resolved selection values for this component's condition
-            # fields (skip any the config doesn't supply -> no match possible).
-            sel_pairs = []
-            for fc in cond_fields:
-                v = _derived_selection(fc)
-                if v is None or str(v).strip() == "":
-                    # A required condition field has no selection value -> this
-                    # component cannot be priced for this config.
-                    return None
-                sel_pairs.append({"f": fc.upper(), "v": _norm(v)})
-            sel_json = json.dumps(sel_pairs)
-            size_v = (body.selections.get("ALT_SIZE") or body.selections.get("SIZE") or "").upper()
-            row = cursor.execute("""
-                SELECT TOP 1 pr.Amount, pr.SourceOptionValue
-                FROM price.PriceRule pr
-                JOIN price.PriceBookVersion pbv ON pbv.PriceBookVersionId = pr.PriceBookVersionId AND pbv.IsCurrent = 1
-                WHERE pr.ComponentCode = ? AND pr.IsActive = 1 AND pr.PricingStatus = 'found'
-                  AND (pr.SeriesCode = ? OR pr.SeriesCode LIKE ?)
-                  AND (pr.SourceSizeValue IS NULL OR UPPER(pr.SourceSizeValue) = ? OR UPPER(pr.SourceSizeValue) LIKE ?)
-                  AND NOT EXISTS (
-                      SELECT 1 FROM price.PriceCondition pc
-                      WHERE pc.PriceRuleId = pr.PriceRuleId
-                        AND NOT EXISTS (
-                            SELECT 1 FROM OPENJSON(?) WITH (f varchar(100) '$.f', v nvarchar(400) '$.v') s
-                            WHERE s.f = UPPER(pc.FieldCode)
-                              AND s.v = LOWER(REPLACE(LTRIM(RTRIM(pc.ComparisonValue)), '_', ' '))
-                        )
-                  )
-                ORDER BY pr.Priority
-            """, component_code, body.series, f"{body.series}%",
-                 size_v, f"{size_v}%", sel_json).fetchone()
-            if row and row[0] is not None:
-                return float(row[0]), row[1]
-            return None
-
-        # (component, label, [condition field sets to try]). Some components have
-        # more than one condition shape (e.g. COUPLING: horizontal vs 5500).
-        # ---- CPQ Conversion2 (Rev0.4 '1500 Motors' col L) ----
-        # The authoritative Rev0.4 '1500 Motors' datasheet defines, for every motor
-        # row, a "CPQ Conversion2" string = the canonical motor descriptor shown for
-        # a selected motor in UI quotes. Verified against ALL 144,000 rows: it is
-        # EXACTLY  "{Motor Enclosure}---{Motor Efficiency}---{Motor Voltage}---{Motor Hertz}"
-        # (0 mismatches; 18 distinct values). It is a pure function of those 4
-        # fields (NOT Hp/RPM/frame/etc.), so it is derived here rather than stored.
-        #
-        # The stored selection (SeriesFieldOption) values are lowercase (e.g.
-        # "tefc", "pe", "230/460", "3ph - 60 hz"); the sheet uses display casing
-        # ("TEFC", "PE", ...). This map carries the sheet's exact display token per
-        # lowercased selection value so the runtime string matches the source. It
-        # is guarded by scripts/audit_fybroc_motor_cpq.py, which derives the
-        # expected map + strings from the workbook (so any drift fails the gate).
-        _CPQ_DISPLAY = {
-            "MOTOR_ENCLOSURE": {"tefc": "TEFC", "tefc sd": "TEFC SD", "ieee 841": "IEEE 841"},
-            "MOTOR_EFFICIENCY": {"pe": "PE"},
-            # Voltage + Hertz are already in the sheet's display form; pass through.
-        }
-
-        def _cpq_token(field_code: str, value) -> str:
-            """Return the sheet-cased CPQ token for a motor field value. Falls back
-            to the value's own uppercasing for enclosure/efficiency (title-style
-            fields) and to the raw trimmed value for voltage/hertz."""
-            if value is None:
-                return ""
-            raw = str(value).strip()
-            fmap = _CPQ_DISPLAY.get(field_code)
-            if fmap is not None:
-                return fmap.get(raw.lower(), raw.upper())
-            return raw
-
-        def _cpq_conversion2(selections: dict) -> str | None:
-            """Build the CPQ Conversion2 descriptor for the selected motor, or None
-            if the four source fields are not all present."""
-            enc = selections.get("MOTOR_ENCLOSURE")
-            eff = selections.get("MOTOR_EFFICIENCY")
-            volt = selections.get("MOTOR_VOLTAGE")
-            hz = selections.get("MOTOR_HERTZ")
-            if not (enc and eff and volt and hz):
-                return None
-            return "---".join([
-                _cpq_token("MOTOR_ENCLOSURE", enc),
-                _cpq_token("MOTOR_EFFICIENCY", eff),
-                _cpq_token("MOTOR_VOLTAGE", volt),
-                _cpq_token("MOTOR_HERTZ", hz),
-            ])
-
-        motor_cpq_conversion = _cpq_conversion2(body.selections)
-
+        # ---- Fybroc Rev0.4 multi-condition components ----
+        # (component, label, driver field, [condition field sets to try]).
+        # The DRIVER field decides applicability: no driver selection => the
+        # component is not part of this configuration and gets no line (e.g. no
+        # Tailpipe line on a horizontal pump, no Motor line when the motor is by
+        # others). Some components have more than one condition shape
+        # (COUPLING: horizontal vs 5500).
         MULTI_COMPONENTS = [
-            ("MOTOR", "Motor", [[
+            ("MOTOR", "Motor", "MOTOR_HP", [[
                 "MOTOR_ENCLOSURE", "MOTOR_EFFICIENCY", "MOTOR_VOLTAGE", "MOTOR_HERTZ",
                 "MOTOR_HP", "MOTOR_RPM", "FRAME_SIZE", "MOTOR_MFG",
                 "SHAFT_GROUNDING", "PAINT_UPGRADE",
             ]]),
-            ("COUPLING", "Coupling", [
+            ("COUPLING", "Coupling", "COUPLING_OPTION", [
                 ["SIZE", "F_MOTORHPRPM", "FRAME_SIZE", "COUPLING_OPTION"],       # horizontal
                 ["SIZE", "F_MOTORHPRPM", "F_FRAME_SIZE", "F_COUPLING_OPTION"],   # 5500
             ]),
-            ("BASEPLATE", "Baseplate", [["SIZE", "FRAME_SIZE", "BASEPLATE_OPTION"]]),
-            ("TAILPIPE", "Tailpipe", [["SIZE", "PUMP_MATERIAL", "WETTED_HARDWARE", "TAILPIPE_LENGTH"]]),
+            ("BASEPLATE", "Baseplate", "BASEPLATE_OPTION", [["SIZE", "FRAME_SIZE", "BASEPLATE_OPTION"]]),
+            ("FLUSH", "Flush", "FLUSH", [["SIZE", "FLUSH_MATERIAL", "FLUSH"]]),
+            ("TAILPIPE", "Tailpipe", "TAILPIPE_LENGTH",
+             [["SIZE", "PUMP_MATERIAL", "WETTED_HARDWARE", "TAILPIPE_LENGTH"]]),
         ]
-        for comp_code, label, field_sets in (MULTI_COMPONENTS if not _dean_priced else []):
-            # CPQ Conversion2 is the authoritative UI-display descriptor for the
-            # MOTOR component (the "selected motor" string shown in quotes).
-            cpq = motor_cpq_conversion if comp_code == "MOTOR" else None
-            priced = None
-            for cond_fields in field_sets:
-                priced = _price_multi_condition(comp_code, label, cond_fields)
-                if priced is not None:
-                    entry = {"component": label, "amount": priced[0], "detail": priced[1]}
-                    if cpq is not None:
-                        entry["cpq_conversion"] = cpq
-                    pricing.append(entry)
-                    break
-            # Motor is always part of a pump; the others (Coupling/Baseplate/
-            # Tailpipe) apply when the config drives them. Track them so a
-            # reviewer sees the priced-vs-C/F status per component. The Motor's
-            # display selection is its CPQ Conversion2 descriptor.
-            _sel_display = cpq if comp_code == "MOTOR" else None
-            if priced is not None:
-                _add_component(label, _sel_display, priced[0], priced[1])
+        # Rev0.4: every 'By_Others' Coupling / Baseplate row is 0 (verified by
+        # scripts/audit_fybroc_pricing.py), so a by-others choice is a $0 line
+        # even when the motor / frame fields it would be keyed by are not chosen.
+        BY_OTHERS_ZERO = {"COUPLING": "COUPLING_OPTION", "BASEPLATE": "BASEPLATE_OPTION"}
+
+        for comp_code, label, driver, field_sets in (MULTI_COMPONENTS if not _dean_priced else []):
+            driver_val = body.selections.get(driver)
+            if not driver_val:
+                continue
+            if comp_code == "MOTOR":
+                _sel_display = f"{body.selections.get('MOTOR_HP')}-{body.selections.get('MOTOR_RPM')}"
             else:
-                _add_component(label, _sel_display, None)
+                _sel_display = driver_val
+            hit = None
+            for cond_fields in field_sets:
+                hit = _price_multi_condition(comp_code, cond_fields)
+                if hit is not None:
+                    break
+            if (hit is None and comp_code in BY_OTHERS_ZERO
+                    and "by others" in _equivalents(BY_OTHERS_ZERO[comp_code], driver_val)):
+                hit = (0.0, "By_Others", "found")
+            _record(label, _sel_display, hit)
 
         # For DEAN, `total` was already summed in the Dean branch above; recompute
         # for Fybroc (and harmlessly re-affirm for Dean) from the priced lines.
@@ -3625,12 +3621,6 @@ async def resolve_configured_product(family: str, body: ResolveRequest, request:
             "pricing": pricing,
             "component_pricing": component_pricing,
             "total_price": total,
-            # CPQ Conversion2: the authoritative UI-display descriptor for the
-            # selected motor (Rev0.4 '1500 Motors'). Present whenever the four
-            # motor descriptor fields are selected, regardless of whether a motor
-            # PRICE was found (only ~151 of 144k motor combos are priced), so the
-            # UI can always show the canonical motor string on the quote line.
-            "motor_cpq_conversion": motor_cpq_conversion,
             "segment_debug": segment_debug,
         }
     finally:

@@ -1,43 +1,29 @@
-"""Build the Rev0.4 <-> Price-Estimator OVERLAY MERGE (option 2b).
+"""Build the Fybroc publication set: Rev0.4 pricing + the retained Price-Estimator
+rows for series Rev0.4 does not price.
 
-Goal (per engineering + product owner):
-  - Adopt Rev0.4 pricing ONLY for series 1500 and 5500 (both largely complete).
-  - Within 1500/5500: a Rev0.4 DETERMINED price ('found') UPDATES the price;
-    a Rev0.4 'C/F' (Contact Factory) does NOT overwrite -> retain the existing
-    Price-Estimator price if one exists (else it is genuinely Contact Factory,
-    i.e. no priced row -> runtime default is call-for-price).
-  - All OTHER series keep their existing Price-Estimator prices unchanged.
+Engineering direction (2026-12): the Price Estimator is retired for series 1500.
+Base price and every adder for 1500 come from `Fybroc Configuration Rev0.4.xlsx`
+only ('1500 Pricing', '1500 Motors', 'All Series Pricing'). 5500 was already
+Rev0.4-only.
 
-Reality of the sources (verified):
-  - The Price-Estimator baseline (FYBROC-CONFIG-20260807-V3, preserved non-current)
-    has only BASE_PUMP + SEAL, and only HORIZONTAL series (1500,1530,1550,1600,
-    1630,1650,2530,2580,2630,3000). No 5500/vertical, no other components.
-  - So: 5500 = Rev0.4-only (no V3 to retain). 1500 BASE_PUMP/SEAL = overlay onto
-    V3. All other Rev0.4 components (sleeve/coupling/hardware/testing/motor/...) =
-    new (no V3 counterpart). Other series = untouched V3.
+Merge rules:
+  1. Price-Estimator baseline (FYBROC-CONFIG-20260807-V3, non-current) rows are
+     kept ONLY for series Rev0.4 does not price (1530, 1550, 1600, 1630, 1650,
+     2530, 2580, 2630, 3000). Every V3 row for an adopted series (1500, 5500) is
+     dropped: Rev0.4 is the sole source there.
+  2. Every Rev0.4 row is added: priced ('found'), 'C/F' (call_for_price, no
+     amount) and 'n/a' (call_for_price with source value 'n/a' = cannot be
+     combined). Zero-priced rows are STD / no-charge options.
+  3. Series-less Rev0.4 blocks are stamped to series per the profile's
+     `series_less_scope` (first matching rule wins). 'All Series Pricing' Pump
+     Elastomers applies to every Fybroc series (engineering); the other
+     All-Series adders stay on 1500 + 5500.
 
-Merge algorithm (produces a single merged candidate set = the new publication):
-  1. Start from ALL V3 rows (the retained Price-Estimator baseline).
-  2. For series 1500: overlay Rev0.4 BASE_PUMP + SEAL found prices onto V3
-     (replace the V3 amount for a matching key; V3 rows with no Rev0.4 'found'
-     match are retained unchanged). Add Rev0.4 found rows for keys not in V3.
-  3. Add ALL other Rev0.4 found rows (5500 everything; 1500 non-BASE/SEAL
-     components; family-wide adders) as-is (they are new).
-  4. Leave every non-1500/5500 V3 row untouched.
+Writes exports/fybroc_merged_pricing.json (publisher-ready) and
+exports/fybroc_merge_classification.json (per-row origin, for review).
 
-Key normalization for the 1500 BASE_PUMP/SEAL overlay match:
-  - size: uppercase, strip ' (..)' suffix
-  - material: map Rev0.4 'VR-1' -> V3 'VR-1 (Standard)', 'VR-1_BPO/DMA' ->
-    'VR-1 BPO/DMA', underscores->spaces, uppercase.
-  SEAL keys differ in shape between sources; per decision (a) we PREFER the
-  Rev0.4 found seal price and keep V3 seal only where Rev0.4 has no match. Seal
-  overlay is therefore done by (series,size,material-ish) best-effort and all
-  unmatched are reported by the diff script.
-
-Writes exports/fybroc_merged_pricing.json (publisher-ready) + a machine-readable
-merge classification exports/fybroc_merge_classification.json used by the diff doc.
-
-Read-only against the DB (SELECT). Does not publish; run the publisher separately.
+Read-only against the DB (SELECT). Does not publish; run
+scripts/publish_fybroc_combined_pricing.py afterwards.
 """
 from __future__ import annotations
 
@@ -51,15 +37,8 @@ ROOT = Path(__file__).resolve().parents[1]
 CONN = ("DRIVER={ODBC Driver 18 for SQL Server};SERVER=localhost;DATABASE=PumpConfiguratorDB;"
         "Trusted_Connection=yes;Encrypt=yes;TrustServerCertificate=yes;")
 BASELINE_VERSION = "FYBROC-CONFIG-20260807-V3"   # Price Estimator (preserved non-current)
-ADOPT_SERIES = {"1500", "5500"}                   # option 2b
+ADOPT_SERIES = {"1500", "5500"}                   # Rev0.4 is the only source for these
 WORKBOOK_NAME = "Fybroc Configuration Rev0.4.xlsx + Price Estimator-Fybroc.xlsm (merged)"
-
-
-# ---- normalization helpers for the 1500 BASE_PUMP/SEAL overlay match ----
-def norm_size(v: str | None) -> str:
-    if not v:
-        return ""
-    return v.split(" (", 1)[0].strip().upper()
 
 
 def norm_series(v: str | None) -> str:
@@ -68,16 +47,8 @@ def norm_series(v: str | None) -> str:
     return v.split(" (", 1)[0].strip()      # '1530 (ANSI)' -> '1530'
 
 
-def norm_material(v: str | None) -> str:
-    if not v:
-        return ""
-    m = v.strip().upper().replace("_", " ")
-    m = m.replace("VR-1 (STANDARD)", "VR-1").replace("(STANDARD)", "").strip()
-    return m
-
-
-# ---- read the V3 Price-Estimator baseline from the DB ----
-def read_baseline():
+def read_db():
+    """(V3 baseline rows, all active Fybroc series codes)."""
     conn = pyodbc.connect(CONN, autocommit=True)
     cur = conn.cursor()
     vid = cur.execute(
@@ -89,44 +60,38 @@ def read_baseline():
         """SELECT pr.ComponentCode, pr.SeriesCode, pr.SourceSizeValue, pr.SourceOptionValue,
                   pr.Amount, pr.PricingStatus, pr.SourceWorksheet, pr.SourceTable, pr.SourceCell
            FROM price.PriceRule pr WHERE pr.PriceBookVersionId=?""", vid).fetchall()
+    series = sorted({r[0] for r in cur.execute(
+        """SELECT DISTINCT sfo.SeriesCode FROM cfg.SeriesFieldOption sfo
+           JOIN cfg.PumpFamily pf ON pf.PumpFamilyId=sfo.PumpFamilyId
+           WHERE pf.FamilyCode='FYBROC' AND sfo.IsActive=1""").fetchall()})
     conn.close()
-    out = []
-    for r in rows:
-        out.append({
-            "component_code": r[0], "series_code": r[1], "source_size_value": r[2],
-            "source_option_value": r[3],
-            "amount": float(r[4]) if r[4] is not None else None,
-            "pricing_status": r[5],
-            "source_worksheet": r[6], "source_table": r[7], "source_cell": r[8],
-        })
-    return out
-
-
-def load_rev04():
-    data = json.loads((ROOT / "exports" / "fybroc_rev04_pricing.json").read_text(encoding="utf-8"))
-    return data["candidates"]
+    baseline = [{
+        "component_code": r[0], "series_code": r[1], "source_size_value": r[2],
+        "source_option_value": r[3],
+        "amount": float(r[4]) if r[4] is not None else None,
+        "pricing_status": r[5],
+        "source_worksheet": r[6], "source_table": r[7], "source_cell": r[8],
+    } for r in rows]
+    return baseline, series
 
 
 def baseline_to_candidate(b: dict) -> dict:
     """Turn a V3 baseline row into a publisher candidate (retain as-is)."""
+    fld = "PUMP_MATERIAL" if b["component_code"] == "BASE_PUMP" else "SEAL"
     conds = []
     if b["source_size_value"] is not None:
         conds.append({"sequence_no": 1, "field_code": "SIZE", "comparison_operator": "EQ",
                       "comparison_value": b["source_size_value"]})
     if b["source_option_value"] is not None:
-        fld = "PUMP_MATERIAL" if b["component_code"] == "BASE_PUMP" else "SEAL"
         conds.append({"sequence_no": len(conds) + 1, "field_code": fld,
                       "comparison_operator": "EQ", "comparison_value": b["source_option_value"]})
-    # Publisher invariant: found => amount present; call_for_price => amount NULL.
     status = b["pricing_status"]
-    amount = b["amount"]
-    if status == "call_for_price":
-        amount = None
+    amount = None if status == "call_for_price" else b["amount"]
     return {
         "family_code": "FYBROC", "component_code": b["component_code"],
         "series_code": b["series_code"], "source_series_code": b["series_code"],
         "size_value": b["source_size_value"], "source_size_value": b["source_size_value"],
-        "option_field_code": ("PUMP_MATERIAL" if b["component_code"] == "BASE_PUMP" else "SEAL"),
+        "option_field_code": fld,
         "option_value": b["source_option_value"], "source_option_value": b["source_option_value"],
         "amount": amount, "pricing_status": status,
         "source_price_value": amount, "currency_code": "USD",
@@ -137,112 +102,71 @@ def baseline_to_candidate(b: dict) -> dict:
     }
 
 
+def series_targets(c: dict, scope_rules: list[dict], all_series: list[str]) -> list[str]:
+    """Series a Rev0.4 candidate is published under."""
+    if c.get("series_code"):
+        return [str(c["series_code"])]
+    for rule in scope_rules:
+        if rule["sheet"] != c.get("worksheet_name"):
+            continue
+        if rule.get("component_code") and rule["component_code"] != c["component_code"]:
+            continue
+        return list(all_series) if rule["series"] == "ALL" else list(rule["series"])
+    raise SystemExit(f"No series_less_scope rule for {c.get('worksheet_name')!r} / "
+                     f"{c['component_code']}")
+
+
 def main():
-    baseline = read_baseline()
-    rev04 = load_rev04()
+    profile = json.loads((ROOT / "config" / "pricing_profiles" / "fybroc_rev04.json")
+                         .read_text(encoding="utf-8"))
+    scope_rules = profile["series_less_scope"]
+    baseline, all_series = read_db()
+    rev04 = json.loads((ROOT / "exports" / "fybroc_rev04_pricing.json")
+                       .read_text(encoding="utf-8"))["candidates"]
 
-    # Index Rev0.4 1500 BASE_PUMP by normalized (size, material) for overlay match.
-    rev04_1500_base = {}
-    for c in rev04:
-        if c["component_code"] == "BASE_PUMP" and norm_series(c["series_code"]) == "1500":
-            k = (norm_size(c["source_size_value"]), norm_material(c["option_value"]))
-            rev04_1500_base[k] = c
+    merged: list[dict] = []
+    classification: list[dict] = []
 
-    merged = []
-    classification = []   # for the diff doc
-    used_rev04 = set()     # id() of rev04 candidates consumed as overlay
-
-    # 1) walk the V3 baseline
+    # 1) Price-Estimator rows only for series Rev0.4 does not price.
     for b in baseline:
-        ser = norm_series(b["series_code"])
-        if ser == "1500" and b["component_code"] == "BASE_PUMP":
-            k = (norm_size(b["source_size_value"]), norm_material(b["source_option_value"]))
-            rc = rev04_1500_base.get(k)
-            if rc is not None and rc["pricing_status"] == "found":
-                used_rev04.add(id(rc))
-                new = baseline_to_candidate(b)
-                old_amt = new["amount"]
-                new["amount"] = rc["amount"]; new["source_price_value"] = rc["amount"]
-                new["workbook_name"] = WORKBOOK_NAME
-                new["_origin"] = "rev04_overlay"
-                merged.append(new)
-                cls = "unchanged" if old_amt == rc["amount"] else "changed"
-                classification.append({
-                    "component": "BASE_PUMP", "series": "1500",
-                    "size": b["source_size_value"], "option": b["source_option_value"],
-                    "class": cls, "old_amount": old_amt, "new_amount": rc["amount"],
-                    "delta": (rc["amount"] - old_amt) if old_amt is not None else None,
-                })
-                continue
-            # no Rev0.4 found match -> retain V3
-            merged.append(baseline_to_candidate(b))
+        if norm_series(b["series_code"]) in ADOPT_SERIES:
             classification.append({
-                "component": "BASE_PUMP", "series": "1500",
+                "component": b["component_code"], "series": b["series_code"],
                 "size": b["source_size_value"], "option": b["source_option_value"],
-                "class": "retained_v3", "old_amount": b["amount"], "new_amount": b["amount"], "delta": 0,
-            })
+                "class": "superseded_by_rev04", "old_amount": b["amount"]})
             continue
-        # Decision (a): for series 1500, Rev0.4 SEAL supersedes V3 SEAL. Drop the
-        # V3 1500 SEAL rows here; the Rev0.4 seal table (series-less) is stamped to
-        # 1500/5500 below. V3 SEAL for NON-adopted series is retained.
-        if ser == "1500" and b["component_code"] == "SEAL":
-            classification.append({
-                "component": "SEAL", "series": "1500",
-                "size": b["source_size_value"], "option": b["source_option_value"],
-                "class": "superseded_by_rev04", "old_amount": b["amount"],
-                "new_amount": None, "delta": None,
-            })
-            continue
-        # all other V3 rows retained unchanged (non-adopted series)
         merged.append(baseline_to_candidate(b))
+        classification.append({
+            "component": b["component_code"], "series": b["series_code"],
+            "size": b["source_size_value"], "option": b["source_option_value"],
+            "class": "retained_price_estimator", "old_amount": b["amount"]})
 
-    # 2) add ALL Rev0.4 found rows that were not consumed as a 1500 BASE overlay.
-    #    (5500 everything, 1500 non-BASE components incl SEAL per decision (a),
-    #     family-wide adders). These are 'new' relative to V3.
-    added_new = 0
+    # 2) Every Rev0.4 row (found, C/F, n/a), stamped to its series.
     for c in rev04:
-        if id(c) in used_rev04:
-            continue
-        if c["pricing_status"] != "found":
-            continue
-        ser = norm_series(c.get("series_code"))
-        # Series-scoping for 2b:
-        #  - a Rev0.4 row WITH a series must be one we adopt (1500/5500).
-        #  - a Rev0.4 row WITHOUT a series (series-less: SEAL table, family-wide
-        #    adders) is stamped to BOTH adopted series 1500 & 5500 so it only
-        #    matches those (not the non-adopted series still on Price-Estimator).
-        if ser and ser not in ADOPT_SERIES:
-            continue
-        targets = [c.get("series_code")] if ser else sorted(ADOPT_SERIES)
-        for tgt in targets:
+        for tgt in series_targets(c, scope_rules, all_series):
             cc = dict(c)
             cc["series_code"] = tgt
             cc["source_series_code"] = tgt
             cc["workbook_name"] = WORKBOOK_NAME
-            cc["_origin"] = "rev04_new"
+            cc["_origin"] = "rev04"
             merged.append(cc)
-            added_new += 1
             classification.append({
                 "component": c["component_code"], "series": tgt,
                 "size": c.get("source_size_value"), "option": c.get("option_value"),
-                "class": "new_rev04", "old_amount": None, "new_amount": c["amount"],
-                "delta": None,
-            })
+                "class": "rev04_" + ("na" if str(c.get("source_price_value") or "").strip().lower()
+                                     in ("n/a", "na") else c["pricing_status"]),
+                "new_amount": c["amount"], "cell": f"{c['worksheet_name']}!{c['source_cell']}"})
 
-    # De-dup merged using the PUBLISHER'S EXACT staging key so SQL's 51005 dedup
+    # De-dup with the publisher's exact staging key so SQL's 51005 check
     # (GROUP BY ComponentCode,SeriesCode,SizeValue,OptionFieldCode,OptionValue)
-    # can never fire. We reuse the publisher's own normalization functions.
+    # cannot fire.
     from src.pricing_engine.publisher import (
         _normalized_conditions, _legacy_transport_values,
     )
 
     def _sqlnorm(v):
-        # SQL Server default collation is case- AND trailing-space-insensitive,
-        # so GROUP BY treats values equal under those rules. Mirror that here so
-        # our dedup catches everything SQL's 51005 check would.
-        if v is None:
-            return None
-        return str(v).rstrip().casefold()
+        # SQL Server default collation is case- and trailing-space-insensitive.
+        return None if v is None else str(v).rstrip().casefold()
 
     def staging_key(c):
         cj = json.dumps(_normalized_conditions(c), ensure_ascii=False,
@@ -251,17 +175,16 @@ def main():
         return (_sqlnorm(c["component_code"]), _sqlnorm(c.get("series_code")),
                 _sqlnorm(size_v), _sqlnorm(of), _sqlnorm(ov))
 
-    uniq = {}
-    dupes = 0
+    uniq: dict = {}
+    dupes = []
     for c in merged:
         k = staging_key(c)
         if k in uniq:
-            dupes += 1
+            dupes.append(k)
             continue
         uniq[k] = c
     merged = list(uniq.values())
 
-    # strip internal _origin before publishing (keep in classification file)
     origins = defaultdict(int)
     for c in merged:
         origins[c.pop("_origin", "?")] += 1
@@ -275,11 +198,14 @@ def main():
 
     by_comp = defaultdict(int)
     for c in merged:
-        by_comp[c["component_code"]] += 1
-    print(f"merged candidates: {len(merged)}  dupes_removed: {dupes}")
+        by_comp[(c["series_code"], c["component_code"], c["pricing_status"])] += 1
+    print(f"merged candidates: {len(merged)}  dupes_removed: {len(dupes)}")
+    for k in dupes[:10]:
+        print("  dupe:", k)
     print(f"origins: {dict(origins)}")
-    print(f"rev04 new added: {added_new}")
-    print(f"by component (top): {dict(sorted(by_comp.items(), key=lambda x:-x[1])[:12])}")
+    print(f"series (all Fybroc): {all_series}")
+    for k in sorted(by_comp, key=str):
+        print(f"  {k}: {by_comp[k]}")
 
 
 if __name__ == "__main__":

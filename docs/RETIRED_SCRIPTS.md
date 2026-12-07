@@ -158,3 +158,9 @@ Removed one commit earlier than the scripts above. Restore with
 | `scripts/debug_seal.py` | Debug scratch: listed seal options in the combination table. |
 | `scripts/get_field_order.py` | Debug scratch: printed a field order. |
 | `scripts/get_hierarchy.py` | Debug scratch: printed the field hierarchy. |
+
+## Retired after engineering updates
+
+| Script | Why | Restore |
+|---|---|---|
+| `audit_fybroc_motor_cpq.py` | Guarded the "CPQ Conversion2" motor descriptor from Rev0.4 `1500 Motors`. Engineering removed that column (Fybroc pricing correction, 2026-12), and the API no longer returns `motor_cpq_conversion`. Its gate slot is covered by `audit_fybroc_pricing.py`. | `git checkout a283850 -- scripts/audit_fybroc_motor_cpq.py` |

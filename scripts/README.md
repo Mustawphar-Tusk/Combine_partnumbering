@@ -23,7 +23,7 @@ Each audit exits non-zero on any failure.
 
 | Script | Notes |
 |---|---|
-| `run_all_fybroc_audits.py` | **Gate.** Runs the 9 audits below and prints `ALL CORRECTIONS INTACT`. Starts its own API when port 8080 is free; otherwise reuses the running one (stop your own API first so the gate tests current code). About 8 minutes. |
+| `run_all_fybroc_audits.py` | **Gate.** Runs the 8 audits below and prints `ALL CORRECTIONS INTACT`. Starts its own API when port 8080 is free; otherwise reuses the running one (stop your own API first so the gate tests current code). About 15-20 minutes. |
 | `audit_selections_vs_db.py` | WB. Every STD/X selection vs the database, all 10 series. |
 | `audit_feasible_constraints.py` | API. Rev0.4 feasible-constraint fail-closed enforcement. |
 | `audit_motor_constraints.py` | API. Motor constraints bulk verify. |
@@ -31,8 +31,7 @@ Each audit exits non-zero on any failure.
 | `audit_bom_engine.py` | API. BOM generation and signature parity. |
 | `audit_quote_engine.py` | API. Quote line and total integrity. |
 | `audit_free_config.py` | API. Free-edit `resolve-state`: STD seed, allowable options, non-destructive edits. |
-| `audit_fybroc_pricing.py` | API, WB. Rev0.4 `1500 Pricing` base + adder enforcement. |
-| `audit_fybroc_motor_cpq.py` | API, WB. Rev0.4 `1500 Motors` CPQ descriptor. |
+| `audit_fybroc_pricing.py` | DB, API, WB. Every Rev0.4 `1500 Pricing` / `1500 Motors` / `All Series Pricing` row vs the published pricebook, plus resolve-API display checks. |
 
 ### Other Fybroc checks
 

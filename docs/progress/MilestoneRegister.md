@@ -1,4 +1,6 @@
 # Milestone Register
+> **2026-08-26 (FYBROC 1500 pricing guidance correction):** PASS. Price Estimator retired for 1500; base + all adders from Rev0.4 (1500 Pricing / 1500 Motors / All Series Pricing). New pricing version FYBROC-REV04-MERGE-20260826-V3 (62,126 rules; V2 retained). C/F + n/a published; seal, sleeve, baseplate hardware, flush, C-face, cyclone, coupling guard, coupling/baseplate display fixed; Pump Elastomers on all 11 series; CPQ Conversion removed. audit_fybroc_pricing 11,043/0; gate ALL CORRECTIONS INTACT; Dean pricing 22/22. Open: flange n/a still selectable. Evidence `docs/evidence/REV04_PRICING/REV04_1500_PRICING_GUIDANCE_EXIT.md`.
+>
 > **2026-08-26 (DEAN Seal Configuration):** PASS. SealNumbering.xlsx Master replaces DEAN seal options; cfg.DeanSealSpec (315,196 rows) maps seal selections to code+price per Seal Reference sheet; seal code in Dean PN; audit_dean_seal 37/37; Fybroc gate intact. Evidence `docs/evidence/DEAN_SEAL/DEAN_SEAL_EXIT.md`.
 >
 

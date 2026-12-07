@@ -1069,7 +1069,7 @@ P190	closeout	PENDING
 # 12. Current Project Checkpoint
 
 MASTER ROADMAP
-Version:            1.34
+Version:            1.35
 
 Current Phase:      D — Dean Completion
 Current Milestone:  D110 PN DROP Additional Options + Testing/Documentation
@@ -1097,6 +1097,20 @@ Status:             D100 + D110 + D120 + D130 + D140 + D145 + D155 complete
                     (2026-08-26). F180 signoff remains prepared, awaiting
                     engineering signature (parallel; Dean is net-new work that
                     does not modify frozen Fybroc data).
+
+CHANGE (v1.35): FYBROC 1500 pricing correction per engineering pricing guidance
+(Fybroc maintenance, not a milestone advance; explicit owner instruction to
+change frozen Fybroc pricing). Price Estimator retired for 1500: base + every
+adder from Rev0.4 '1500 Pricing' / '1500 Motors' / 'All Series Pricing'. New
+version FYBROC-REV04-MERGE-20260826-V3 (id 10, 62126 rules; V2 kept, not
+current). C/F and n/a rows now published; runtime fixes for seal, sleeve,
+baseplate hardware, flush, C-face, cyclone, coupling guard, coupling/baseplate
+(incl. by-others $0), N/A status, no Tailpipe on 1500; Pump Elastomers on all
+series; CPQ Conversion removed (engineering) and audit_fybroc_motor_cpq retired.
+audit_fybroc_pricing rewritten 11043/0; gate ALL CORRECTIONS INTACT; Dean
+pricing 22/22, seal 115/115; isolation counts unchanged. Open: flange n/a still
+selectable (constraint decision). See
+docs/evidence/REV04_PRICING/REV04_1500_PRICING_GUIDANCE_EXIT.md.
 
 CHANGE (v1.34): Dean PN DROPS Additional Options + Testing & Documentation
 (D110; ENGINEERING DECISION 2026-08-26; Dean-only PN format change, Fybroc

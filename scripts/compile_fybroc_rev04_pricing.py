@@ -9,9 +9,12 @@ By default it compiles the PHASE A block set (BASE_PUMP + SEAL). Pass
 --phase b (or --all) to also compile the full component set (Phase B), which
 adds the remaining blocks + motor tables via the profile's phase_b config.
 
+C/F and n/a rows are kept for every block (the UI shows them explicitly), except
+the motor tables, where only priced rows are kept (see the motor loop).
+
 Usage:
     python scripts/compile_fybroc_rev04_pricing.py                 # phase A
-    python scripts/compile_fybroc_rev04_pricing.py --phase b       # phase A + B
+    python scripts/compile_fybroc_rev04_pricing.py --all           # phase A + B
 """
 from __future__ import annotations
 
@@ -131,13 +134,6 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--phase", choices=["a", "b"], default="a")
     ap.add_argument("--all", action="store_true", help="phase A + B")
-    ap.add_argument(
-        "--found-only", action="store_true",
-        help="write only priced (status='found') candidates. An unpriced combo "
-             "defaults to call_for_price at runtime, so explicit C/F rows carry "
-             "no pricing information; this keeps the publication lean (esp. the "
-             "MOTOR cross-product, which is ~99.9%% call_for_price).",
-    )
     a = ap.parse_args()
 
     profile = _load_profile()
@@ -168,17 +164,26 @@ def main():
                     workbook_name=profile["workbook_name"],
                     component_code=mt["component_code"],
                 )
+                # Motor tables are a full cross-product (~144k rows) and ~99.9% C/F.
+                # An unmatched motor already resolves to C/F at runtime, so only
+                # the priced motor rows are kept. Every other block keeps its C/F
+                # and n/a rows so the UI shows them explicitly.
+                priced = [c for c in rows if c["pricing_status"] == "found"]
                 print(f"  {sheet} -> {mt['component_code']} ({mt['series']}): "
-                      f"{len(rows)} candidates")
-                candidates.extend(rows)
+                      f"{len(priced)} priced of {len(rows)} rows (C/F rows not kept)")
+                candidates.extend(priced)
         wb.close()
     finally:
         shutil.rmtree(tdir, ignore_errors=True)
 
     # De-duplicate exact duplicate candidates (same component + conditions).
+    # Series-less blocks are scoped by their worksheet later (merge step), so
+    # the worksheet is part of the key: identical rows on the 1500 and 5500
+    # sheets are both kept.
     def _key(c):
         conds = tuple((cd["field_code"], cd["comparison_value"]) for cd in c["conditions"])
-        return (c["component_code"], c.get("series_code"), conds)
+        sheet = c["worksheet_name"] if not c.get("series_code") else None
+        return (c["component_code"], c.get("series_code"), sheet, conds)
     unique = {}
     dupes = 0
     for c in candidates:
@@ -188,12 +193,6 @@ def main():
             continue
         unique[k] = c
     candidates = list(unique.values())
-
-    dropped_cf = 0
-    if a.found_only:
-        before = len(candidates)
-        candidates = [c for c in candidates if c["pricing_status"] == "found"]
-        dropped_cf = before - len(candidates)
 
     out = {
         "artifact": "FYBROC_REV04_PRICING",
@@ -213,8 +212,7 @@ def main():
     for c in candidates:
         by_comp[c["component_code"]] = by_comp.get(c["component_code"], 0) + 1
     print(f"\nWrote {out_path}")
-    print(f"  candidates: {len(candidates)}  duplicates_removed: {dupes}"
-          + (f"  call_for_price_dropped: {dropped_cf}" if a.found_only else ""))
+    print(f"  candidates: {len(candidates)}  duplicates_removed: {dupes}")
     print(f"  by component: {by_comp}")
 
 

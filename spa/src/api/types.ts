@@ -171,7 +171,9 @@ export interface ComponentPrice {
   component: string;
   selection: string | null;
   amount: number | null;
-  status: "found" | "C/F";
+  /** found = priced (0 = STD / no charge); C/F = price set by an application
+   *  engineer; N/A = the option cannot be combined with this size. */
+  status: "found" | "C/F" | "N/A";
   detail?: unknown;
 }
 
@@ -185,7 +187,6 @@ export interface ResolveResponse {
   pricing: { component: string; amount: number; detail?: string }[];
   component_pricing: ComponentPrice[];
   total_price: number;
-  motor_cpq_conversion?: string | null;
 }
 
 export interface SkuLookupResponse {
