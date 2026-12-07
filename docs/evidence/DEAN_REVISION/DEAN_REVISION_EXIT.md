@@ -3,7 +3,7 @@
 **Milestone:** Dean revision of `PumpConfiguration_Logic_0.1.xlsm` → `Pump Constraints`
 (Custom columns on all option groupings + new per-series Seal Reference Table) and
 the engineer custom-spec lifecycle. **Mode:** FULL. **Branch:** `feature/cpq-spa`.
-**Design:** `docs/DEAN_REVISION_CUSTOM_SPEC_DESIGN.md`. **Date:** 2026-08-26.
+**Design:** `docs/design/DEAN_REVISION_CUSTOM_SPEC_DESIGN.md`. **Date:** 2026-08-26.
 Additive-only; **Fybroc (PumpFamilyId 2) frozen**.
 
 Owner requirements (fulfilled): revised sheet re-ingested so every grouping's

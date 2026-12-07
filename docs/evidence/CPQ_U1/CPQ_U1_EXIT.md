@@ -4,7 +4,7 @@
 onboarding + admin approval slice (dev-mock auth).
 **Branch:** `feature/cpq-spa`
 **Mode:** FULL (milestone-exit ceremony).
-**Design:** `docs/CPQ_SPA_U1_DESIGN.md`. Decisions D1–D7 locked (see design header).
+**Design:** `docs/design/CPQ_SPA_U1_DESIGN.md`. Decisions D1–D7 locked (see design header).
 
 ---
 

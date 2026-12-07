@@ -50,7 +50,7 @@ VERTICAL_SERIES = {"5500", "5530", "6000", "7500", "7530", "8500"}
 #
 # NOTE: this is a HARNESS-ONLY accommodation because this script writes values
 # back INTO the workbook to drive its native formulas. The application's
-# canonical type for SERIES is always TEXT - see docs/DATA_TYPE_NORMALIZATION.md
+# canonical type for SERIES is always TEXT - see docs/design/DATA_TYPE_NORMALIZATION.md
 # (divergence #2) and src/compiler/workbook_types.norm_series.
 SERIES_STORED_AS_INT = {"2530", "3000", "5500"}
 

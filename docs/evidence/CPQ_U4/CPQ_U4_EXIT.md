@@ -4,7 +4,7 @@
 customer contact + ship-to, custom fields, self-serve completion, PDF).
 **Mode:** FULL milestone-exit ceremony. **Branch:** `feature/cpq-spa`.
 **Option:** A — engineer self-serves end to end (owner-confirmed).
-**Design:** `docs/CPQ_SPA_U4_DESIGN.md`. **Date:** 2026-08-26.
+**Design:** `docs/design/CPQ_SPA_U4_DESIGN.md`. **Date:** 2026-08-26.
 
 Owner request (fulfilled): *an application engineer can create a quote from
 scratch, add customer information (contact details + ship-to), save it, complete
@@ -52,8 +52,8 @@ it as needed, and generate it into a PDF; custom fields are available.*
 - `styles.css` — reference quote classes (`.qmeta`, `.chip`, `.addbar`, `.history`,
   `.party-grid`, …).
 
-**Docs:** `docs/CPQ_SPA_U4_DESIGN.md`; owner inputs `docs/ui_readme.md` +
-`docs/ui_logic.md` (reference CPQ demo the UX was aligned to).
+**Docs:** `docs/design/CPQ_SPA_U4_DESIGN.md`; owner inputs `docs/reference/cpq_demo/cpq-ui.js` +
+`docs/reference/cpq_demo/cpq-logic.js` (reference CPQ demo the UX was aligned to).
 
 ### Exit-gate criteria (concrete, checkable)
 1. Engineer identity has `author_quote` in `/me`; a non-author (configurator) does not.

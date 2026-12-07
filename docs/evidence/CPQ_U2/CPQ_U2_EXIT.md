@@ -3,7 +3,7 @@
 **Milestone:** CPQ SPA U2 — quote **configuring + creating** UI in the React SPA +
 **server-owned loyalty math** on quotes.
 **Branch:** `feature/cpq-spa`. **Mode:** FULL (adds one API endpoint).
-**Design:** `docs/CPQ_SPA_U2_DESIGN.md`. Decision in force: D4 (loyalty rate is
+**Design:** `docs/design/CPQ_SPA_U2_DESIGN.md`. Decision in force: D4 (loyalty rate is
 server-owned; discount base = merchandise subtotal of fully-priced lines only).
 
 ---

@@ -2,7 +2,7 @@
 
 Series codes are normalized to canonical TEXT via norm_series() because the
 V6 Attributes table stores some series as text and 2530/3000/5500 as integers
-(see docs/DATA_TYPE_NORMALIZATION.md). No other field types are altered here.
+(see docs/design/DATA_TYPE_NORMALIZATION.md). No other field types are altered here.
 """
 import sys
 from pathlib import Path

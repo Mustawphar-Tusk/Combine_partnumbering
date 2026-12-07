@@ -7,7 +7,7 @@
 > **2026-08-26 (DEAN Revision — Pump Constraints Custom + Seal Reference + custom-spec
 > lifecycle):** PASS. Owner-driven revision of `PumpConfiguration_Logic_0.1`
 > `Pump Constraints`. Additive-only, Fybroc frozen, branch `feature/cpq-spa`. Design
-> `docs/DEAN_REVISION_CUSTOM_SPEC_DESIGN.md`.
+> `docs/design/DEAN_REVISION_CUSTOM_SPEC_DESIGN.md`.
 > **D-R1:** Codependencies parser moved header row 6→8 (revised layout; `?`/notes
 > excluded) — a naive re-run would have parsed 0 and wiped the constraint model;
 > now 738 tuples → 246 non-seal enforced (seal 492 deferred, Option A) vs 256 before.
@@ -54,7 +54,7 @@
 > an application engineer creates a quote from scratch, adds customer contact +
 > ship-to, completes it, and gets a PDF; custom fields available. Option A
 > (engineer self-serves end to end). Additive-only, Fybroc frozen, branch
-> `feature/cpq-spa`. Design `docs/CPQ_SPA_U4_DESIGN.md`.
+> `feature/cpq-spa`. Design `docs/design/CPQ_SPA_U4_DESIGN.md`.
 > **SQL:** additive `sql/34_Create_Quote_Customer_Party.sql` — new `quote.QuoteParty`
 > (one CONTACT + one SHIP_TO per quote, UNIQUE quote+kind; mirrors acct.Address +
 > Email/CompanyName) + `usp_UpsertQuoteParty` (DRAFT-ONLY, THROW 52341/52342/52340)
@@ -85,8 +85,8 @@
 > **Next:** CPQ SPA U5 (real Entra validation + hardening + cutover) — awaiting go-ahead.
 
 > **2026-08-26 (CPQ SPA Pre-U4 Adjustments A1–A7 + A4):** PASS. Owner adjustment pass
-> (`docs/newadjustment.md`), additive-only, Fybroc frozen, branch `feature/cpq-spa`.
-> Design `docs/CPQ_SPA_ADJUSTMENTS_DESIGN.md`.
+> (`docs/design/CPQ_SPA_ADJUSTMENTS_REQUEST.md`), additive-only, Fybroc frozen, branch `feature/cpq-spa`.
+> Design `docs/design/CPQ_SPA_ADJUSTMENTS_DESIGN.md`.
 > **A1** editable/resumable draft quote lines — `quote.usp_UpdateQuoteLine` /
 > `usp_RemoveQuoteLine` (sql/29, re-resolve + write back same line, draft-only); SPA
 > Edit/Remove → configurator seeded with saved selections → save in place. **A2** multiple
@@ -99,8 +99,8 @@
 > Confirm Order + identical PDF — `quote.OrderConfirmation` + idempotent `usp_ConfirmOrder`
 > + `usp_GetOrderByCase` (sql/32); jsPDF renders one server-authored snapshot so distributor
 > + engineer get byte-identical docs; retry-safe. **A7** reference configurator presentation
-> adopted from `docs/style.md` (UI-only). **A4** governed per-grouping custom-code MIRROR —
-> `cfg.CustomSegmentCode` + base-36 `fn_Base36Encode/Decode` (mirror docs/style.md) +
+> adopted from `docs/reference/cpq_demo/cpq-style.css` (UI-only). **A4** governed per-grouping custom-code MIRROR —
+> `cfg.CustomSegmentCode` + base-36 `fn_Base36Encode/Decode` (mirror docs/reference/cpq_demo/cpq-style.css) +
 > `usp_GetOrCreateCustomSegmentCode` (sql/33): next-after-max(real∪custom) base-36 mint,
 > family-wide reuse by spec-key, sp_getapplock-serialized, fail-closed on width exhaustion;
 > MIRRORS the authoritative PN (never edits `cfg.usp_AssembleConfiguredProduct`/dean_identifier/
@@ -118,7 +118,7 @@
 
 > **2026-08-26 (CPQ SPA U3 — Engineering Review Queue + Brand/Site Routing):** PASS.
 > Third CPQ SPA milestone. Additive-only, Fybroc frozen. Branch `feature/cpq-spa`.
-> Design `docs/CPQ_SPA_U3_DESIGN.md`; implements handoff §4 REQUIRED brand/site routing.
+> Design `docs/design/CPQ_SPA_U3_DESIGN.md`; implements handoff §4 REQUIRED brand/site routing.
 > **SQL:** additive `sql/28_Create_Engineering_Review.sql` — new acct.ReviewCase /
 > ReviewCaseLine / ReviewEvent + 7 procs (usp_SubmitQuoteForReview, usp_ListReviewCases,
 > usp_GetReviewCase, usp_ClaimReviewCase, usp_ResolveReviewCaseLine,
@@ -146,7 +146,7 @@
 
 > **2026-08-26 (CPQ SPA U2 — Quote Config/Create UI + Server-Owned Loyalty Math):**
 > PASS. Second CPQ SPA milestone. Additive-only, Fybroc frozen. Branch
-> `feature/cpq-spa`. Design `docs/CPQ_SPA_U2_DESIGN.md`.
+> `feature/cpq-spa`. Design `docs/design/CPQ_SPA_U2_DESIGN.md`.
 > **API:** ONE additive read-only endpoint `GET /api/v2/quotes/{id}/pricing` in
 > `src/api/acct_routes.py` — computes loyalty-adjusted quote totals SERVER-SIDE from
 > the caller's `acct.DistributorAccount` → `acct.LoyaltyTier.RateBp` (rate never owned
@@ -174,7 +174,7 @@
 
 > **2026-08-26 (CPQ SPA U1 — Shell + Identity + Distributor Onboarding + Admin
 > Approval):** PASS. First milestone of the CPQ SPA platform adoption (handoff
-> `docs/README_CPQ_SPA_AGENT_HANDOFF.md`; design `docs/CPQ_SPA_U1_DESIGN.md`).
+> `docs/design/CPQ_SPA_AGENT_HANDOFF.md`; design `docs/design/CPQ_SPA_U1_DESIGN.md`).
 > Additive-only, Fybroc frozen. On branch `feature/cpq-spa`.
 > **SQL:** new `acct` schema via `sql/27_Create_Account_Identity.sql` (idempotent/
 > additive) — 10 tables (AppUser, DistributorAccount, AccountMembership,
@@ -241,7 +241,7 @@
 > cfg.ConfiguredProduct non-DEAN 1196 — only quote tables grew (the feature). Known
 > gap: Dean base price pending (Dean line = call_for_price), pre-existing, disclosed;
 > line edit/remove UI deferred. Part of the CPQ UI Expansion (see
-> `docs/CPQ_UI_EXPANSION_ROADMAP.md`; Phases A, B, and the Dean resolve-state perf fix
+> `docs/design/CPQ_UI_EXPANSION_ROADMAP.md`; Phases A, B, and the Dean resolve-state perf fix
 > already shipped). Evidence: `docs/evidence/PHASE_C/CPQ_QUOTES_UI_EXIT.md`.
 > **Next:** CPQ Phase D (Accounts/contacts) — awaiting go-ahead. D150 remains PARKED.
 

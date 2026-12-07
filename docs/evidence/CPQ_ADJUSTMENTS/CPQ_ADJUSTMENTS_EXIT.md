@@ -1,7 +1,7 @@
 # CPQ SPA — Pre-U4 Adjustments Exit Evidence (A1–A7 + A4)
 
-**Source:** `docs/newadjustment.md` (owner adjustments before advancing to U4).
-**Design:** `docs/CPQ_SPA_ADJUSTMENTS_DESIGN.md`. **Branch:** `feature/cpq-spa`.
+**Source:** `docs/design/CPQ_SPA_ADJUSTMENTS_REQUEST.md` (owner adjustments before advancing to U4).
+**Design:** `docs/design/CPQ_SPA_ADJUSTMENTS_DESIGN.md`. **Branch:** `feature/cpq-spa`.
 **Mode:** FULL (the pass adds schema; A4 is the PN-adjacent milestone). Additive-only,
 Fybroc frozen, `uv`/npm per steering.
 
@@ -20,7 +20,7 @@ after the DB-touching batch (A1/A2/A5/A6) and again after A4.
 | A3 | C/F forces review + explicit unresolved-items list | (read-only endpoint) | `audit_cpq_a3.py` 6/6 |
 | A5 | Completion gate + reviewed-revision return + Request Further Review | `sql/31` (gate on `usp_CompleteReviewCase`, `usp_RequestFurtherReview`) | `audit_cpq_a5.py` 11/11 |
 | A6 | Confirm Order + identical PDF (both parties), retry-safe | `sql/32` (`quote.OrderConfirmation`, `usp_ConfirmOrder`, `usp_GetOrderByCase`) | `audit_cpq_a6.py` 11/11 |
-| A7 | Reference configurator presentation (`docs/style.md`) | (UI-only) | SPA build (tsc+vite) |
+| A7 | Reference configurator presentation (`docs/reference/cpq_demo/cpq-style.css`) | (UI-only) | SPA build (tsc+vite) |
 | A4 | Governed per-grouping custom-code MIRROR model | `sql/33` (`cfg.CustomSegmentCode`, base-36 fns, `usp_GetOrCreateCustomSegmentCode`, `usp_ListCustomSegmentCodes`) | `audit_cpq_custom_codes.py` 11/11 |
 
 **SPA:** editable-draft flow (Edit/Remove on draft lines → configurator seeded with saved
@@ -45,7 +45,7 @@ IMPELLER_OPTIONS, POWER_FRAME_OPTIONS, MOTOR_SPEC, BASEPLATE_OPTIONS, …).
   lexical MAX == numeric MAX, so customs sit strictly above every real code. A future
   authoritative reload cannot silently collide, and the audit fails closed if any
   real∪custom collision is ever detected.
-- **base-36 fidelity:** `cfg.fn_Base36Encode/Decode` mirror `docs/style.md` exactly
+- **base-36 fidelity:** `cfg.fn_Base36Encode/Decode` mirror `docs/reference/cpq_demo/cpq-style.css` exactly
   (`encode(87265,4)='1VC1'`, `encode(1,4)='0001'`, overflow → NULL / fail-closed).
 - **Family-wide reuse by spec-key** (SHA-256 of the normalized spec text).
 - **Concurrency-safe:** mint is serialized with `sp_getapplock` + re-check under the lock.

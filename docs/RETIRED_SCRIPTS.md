@@ -138,3 +138,23 @@ need these, in this order, after the Fybroc loaders in `scripts/README.md`:
 | `verify_documentation_framework.py` | M009 check of the documentation framework (covered by tests/test_documentation_framework.py). | 2026-08-06 |
 | `verify_m019_api_contract.py` | M019 check of the v1 API contract (covered by tests/test_closed_api_contract.py). | 2026-08-06 |
 | `audit_1500_batch.py` | Exhaustive 1500 batch audit: every field, every selectable option. | 2026-09-15 |
+
+## Removed earlier in the same cleanup (12)
+
+Removed one commit earlier than the scripts above. Restore with
+`git checkout 35bfa8e -- <path>`.
+
+| Path | What it did |
+|---|---|
+| `scripts/archive/apply_m0223_generic_pricing_patch.py` | Rewrote pricing source files for M022.3 generic multi-condition pricing (already applied). |
+| `scripts/archive/apply_m02261_presenter_compat_hotfix.py` | M022.6.1 presenter backward-compatibility hotfix (already applied). |
+| `scripts/archive/apply_m0226_component_pricing_patch.py` | Rewrote source files for M022.6 component-aware pricing (already applied). |
+| `scripts/archive/apply_m0227_excel_pricing_patch.py` | Patched `vba/FybrocApiClient.bas` for the M022.7 pricing bridge (already applied; the `.bas` carries the M022.7 marker). |
+| `scripts/archive/patch_fybroc_nameplate_field_mapping.py` | One-shot edit of the Fybroc nameplate field mapping. |
+| `scripts/archive/patch_m014_m015_runtime_construction.py` | One-shot source edit for M014/M015 runtime construction. |
+| `scripts/archive/patch_m017_navigation_context.py` | One-shot source edit for M017 navigation context. |
+| `scripts/archive/patch_m017_runtime_profiles.py` | One-shot edit of M017 runtime profiles. |
+| `scripts/archive/patch_m017_strict_session_test.py` | One-shot edit of the M017 strict session test. |
+| `scripts/debug_seal.py` | Debug scratch: listed seal options in the combination table. |
+| `scripts/get_field_order.py` | Debug scratch: printed a field order. |
+| `scripts/get_hierarchy.py` | Debug scratch: printed the field hierarchy. |

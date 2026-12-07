@@ -3,7 +3,7 @@
 **Milestone:** CPQ SPA U3 — engineering review queue with REQUIRED brand/site routing
 and queue isolation (handoff §4).
 **Branch:** `feature/cpq-spa`. **Mode:** FULL (adds schema + endpoints).
-**Design:** `docs/CPQ_SPA_U3_DESIGN.md`. Routing: DEAN→IND, FYBROC→TEL (server-resolved
+**Design:** `docs/design/CPQ_SPA_U3_DESIGN.md`. Routing: DEAN→IND, FYBROC→TEL (server-resolved
 from the persisted quote, never a client param).
 
 ---

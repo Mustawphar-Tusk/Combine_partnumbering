@@ -12,7 +12,7 @@ values with inconsistent cell types: 1500/1530/1600/1630/5530/6000/7500/7530/
 The application's canonical type for a series code is TEXT. norm_series is the
 single helper that converts an authoritative series cell value into that
 canonical text form, so a series is "5500" everywhere downstream, never
-5500 or "5500.0". See docs/DATA_TYPE_NORMALIZATION.md.
+5500 or "5500.0". See docs/design/DATA_TYPE_NORMALIZATION.md.
 """
 
 from __future__ import annotations

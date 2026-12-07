@@ -62,7 +62,8 @@ def main() -> int:
     if "M022.7 - Fybroc API component pricing bridge." not in vba_text:
         raise RuntimeError(
             "FybrocApiClient.bas is not patched for M022.7. "
-            "Run scripts/apply_m0227_excel_pricing_patch.py first."
+            "Restore and run apply_m0227_excel_pricing_patch.py first "
+            "(retired; see docs/RETIRED_SCRIPTS.md)."
         )
 
     BACKUP_DIR.mkdir(parents=True, exist_ok=True)
