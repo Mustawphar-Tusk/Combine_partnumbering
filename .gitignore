@@ -41,5 +41,14 @@ uvicorn-finalize-debug.log
 .idea/
 Thumbs.db
 .DS_Store
-exports/fybroc_segment_combinations.json
-exports/segment_combination_candidates.csv
+
+# Generated pipeline output (large). Only inputs needed by tests are tracked.
+exports/*
+!exports/fybroc_base_pump_pricing.json
+!exports/fybroc_seal_pricing.json
+!exports/.gitkeep
+
+# Scratch
+temp/
+logs/
+_tmp_*
