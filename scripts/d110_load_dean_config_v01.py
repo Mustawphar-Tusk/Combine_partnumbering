@@ -1,8 +1,9 @@
 """D110 (re-base) — publish the Dean configuration model to SQL from the NEW
 authoritative workbook workbooks/Dean/PumpConfiguration_Logic_0.1.xlsm.
 
-This SUPERSEDES scripts/d110_load_dean_config.py (which read the old
-PumpConfiguration_Logic.xlsm 'Pump Options' + the m023 reconciliation JSON).
+This SUPERSEDES the retired d110_load_dean_config.py (which read the old
+PumpConfiguration_Logic.xlsm 'Pump Options' + the m023 reconciliation JSON;
+see docs/RETIRED_SCRIPTS.md).
 Now BOTH the offered options AND the numbering derive from ONE workbook, closing
 the config-vs-numbering divergence (engineering questions B1-B4, E2, E3).
 
