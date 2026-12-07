@@ -13,7 +13,7 @@ Expectations are derived from SealNumbering.xlsx and the DB, not hardcoded:
   D. API: PN carries the seal code between power-frame and flush groups with
      python==SQL parity; Seal component priced / C/F as per price class.
   E. Isolation: non-DEAN SeriesFieldOption / FeasibleConstraint / ConstraintFieldMap
-     unchanged (3638 / 4487 / 28).
+     unchanged (3638 / 4500 / 28).
 
 Run (API on 127.0.0.1:8080):
   $env:PYTHONPATH="."; uv run python scripts/audit_dean_seal.py
@@ -362,7 +362,7 @@ def main():
     ok(not bad_narrow, "seeded defaults never narrow Seal Type (offered types on the sheet, filtered only by Seal Configuration)", str(bad_narrow[:4]))
     ok(not bad_pick, "picking a Seal Type clears defaults that do not fit it: no seal conflicts, remaining seal values form a sheet permutation", str(bad_pick[:4]))
     print("E. Isolation (Fybroc / non-DEAN unchanged)")
-    for t, exp in (("SeriesFieldOption", 3638), ("FeasibleConstraint", 4487), ("ConstraintFieldMap", 28)):
+    for t, exp in (("SeriesFieldOption", 3638), ("FeasibleConstraint", 4500), ("ConstraintFieldMap", 28)):
         v = c.execute(f"SELECT COUNT(*) FROM cfg.{t} WHERE PumpFamilyId<>?", dean).fetchone()[0]
         ok(v == exp, f"non-DEAN cfg.{t} == {exp}", str(v))
     stg = c.execute("SELECT COUNT(*) FROM stg.SegmentCombinationImport i JOIN stg.SegmentCombinationImportBatch b "

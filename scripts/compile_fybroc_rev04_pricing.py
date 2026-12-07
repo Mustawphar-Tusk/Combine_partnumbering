@@ -9,8 +9,9 @@ By default it compiles the PHASE A block set (BASE_PUMP + SEAL). Pass
 --phase b (or --all) to also compile the full component set (Phase B), which
 adds the remaining blocks + motor tables via the profile's phase_b config.
 
-C/F and n/a rows are kept for every block (the UI shows them explicitly), except
-the motor tables, where only priced rows are kept (see the motor loop).
+C/F rows are kept for every block (the UI shows them explicitly), except the
+motor tables, where only priced rows are kept (see the motor loop). 'n/a' cells
+are never published.
 
 Usage:
     python scripts/compile_fybroc_rev04_pricing.py                 # phase A
@@ -167,7 +168,7 @@ def main():
                 # Motor tables are a full cross-product (~144k rows) and ~99.9% C/F.
                 # An unmatched motor already resolves to C/F at runtime, so only
                 # the priced motor rows are kept. Every other block keeps its C/F
-                # and n/a rows so the UI shows them explicitly.
+                # rows so the UI shows them explicitly.
                 priced = [c for c in rows if c["pricing_status"] == "found"]
                 print(f"  {sheet} -> {mt['component_code']} ({mt['series']}): "
                       f"{len(priced)} priced of {len(rows)} rows (C/F rows not kept)")

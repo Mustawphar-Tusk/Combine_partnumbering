@@ -8,8 +8,7 @@ COLUMN BLOCKS rather than named Excel Tables:
   row 5 : headers  [Series] , Alt Size , <one or more option fields> , Price
   row 6+: data
   Price value 'C/F'/'c/f' => call_for_price (no amount).
-  Price value 'n/a'       => call_for_price with source value 'n/a' (not
-                             combinable; the runtime shows it as N/A).
+  Price value 'n/a'       => not published (cannot be combined).
 
 This module scans a pricing worksheet, groups row-5 headers into blocks (a gap of
 more than one empty column splits a block), attaches each block's row-3 description,
@@ -117,15 +116,16 @@ def find_block(blocks: list[Rev04Block], description_contains: str) -> Rev04Bloc
 def _amount_status(price_raw: str | None) -> tuple[float | None, str | None]:
     """Return (amount, status). None,None => skip (blank/non-price).
 
-    'n/a' (engineering: the option cannot be combined with this size) is kept as
-    a NO-AMOUNT row so the runtime can show it as not available rather than
-    C/F. The pricebook has only two statuses, so it is carried as
-    call_for_price with source_price_value 'n/a'; the runtime keys on the
-    source value (see NOT_AVAILABLE_TOKENS)."""
+    'n/a' (engineering: the option cannot be combined with this size) is not a
+    price and is never published. On '1500 Pricing' those combinations are made
+    unselectable instead (scripts/compile_fybroc_constraint_model.py,
+    PricingNA_1500_* tables)."""
     if price_raw is None:
         return None, None
     token = price_raw.strip().lower()
-    if token in CALL_FOR_PRICE_TOKENS or token in NOT_AVAILABLE_TOKENS:
+    if token in NOT_AVAILABLE_TOKENS:
+        return None, None
+    if token in CALL_FOR_PRICE_TOKENS:
         return None, "call_for_price"
     # numeric?
     try:

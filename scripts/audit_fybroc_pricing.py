@@ -7,19 +7,21 @@ Every expectation is read from the workbook at run time (nothing hardcoded).
 Part A - publication (DB, every row of every block):
   * each block row is published under series 1500 exactly as the sheet states:
     number -> 'found' with that amount (0 = STD / no charge); 'C/F' ->
-    call_for_price, no amount; 'n/a' -> call_for_price with source value 'n/a'
-    (cannot be combined); blank / '#VALUE!' -> not published;
+    call_for_price, no amount; blank / '#VALUE!' / 'n/a' -> not published
+    (no 'n/a' rule exists in the current version);
   * the STD option of every block named in the guidance is 0 for every size;
   * base consistency: B:E (base + material) == G:I (VR-1 base) + K:N (adder);
   * every priced '1500 Motors' row is published; the sheet has no CPQ
     Conversion column;
-  * 'All Series Pricing' Pump Elastomers is published for every Fybroc series;
+  * 'All Series Pricing' Pump Elastomers is published for every Fybroc series,
+    Impeller Balance for 1500;
   * no 1500 rule comes from a Price Estimator worksheet.
 
 Part B - display (resolve API, representative sizes):
-  * Base Pump per offered material, every single-value adder option, seal types,
-    flush, coupling and baseplate (included and by others), flange 'n/a' -> N/A,
-    and 'C/F' -> C/F, all equal to the sheet;
+  * every '1500 Pricing' n/a (size, material / flange) is not selectable;
+  * Base Pump per offered material, every single-value adder option (incl.
+    Impeller Balance), seal types, flush, coupling and baseplate (included and by
+    others), and 'C/F' -> C/F, all equal to the sheet;
   * no Tailpipe line on a 1500, Motor line shows HP-RPM, no
     motor_cpq_conversion in the response, total == sum of priced lines.
 
@@ -90,6 +92,11 @@ BLOCKS = {
 }
 # All Series Pricing B:D (Pump Elastomers, all Fybroc series; FKM = STD).
 ELASTOMERS = ("PUMP_ELASTOMERS", "B", ["C"], "D", 62, "Pump Elastomers", ["PUMP_ELASTOMERS"], ["FKM"])
+# All Series Pricing J:L (Impeller Balance, 1500 + 5500; 'dynamic balancing' = Supplied_by_Fybroc).
+IMPELLER = ("IMPELLER_BALANCE", "J", ["K"], "L", 43, "Impeller Balance", ["IMPELLER_BALANCE"],
+            ["Not_Supplied_by_Fybroc"])
+# '1500 Pricing' blocks whose 'n/a' cells must be unselectable: (block, field).
+NA_BLOCKS = [("Base + material", "PUMP_MATERIAL"), ("Flange type", "FLANGE_TYPE")]
 # Guidance STD zero for multi-key blocks: (block, option col, value).
 MULTI_STD_ZERO = [("Baseplate", "BB", "By_Others"), ("Coupling", "BV", "By_Others"),
                   ("Flush", "CK", "External_Flush")]
@@ -114,15 +121,17 @@ def n(v) -> str:
     return " ".join(str(v if v is not None else "").strip().lower().replace("_", " ").split())
 
 
+def is_na(price) -> bool:
+    return n(price) in ("n/a", "na")
+
+
 def expected(price):
-    """Sheet price cell -> (status, amount, is_na) or None (not published)."""
+    """Sheet price cell -> (status, amount) or None (not published: blank,
+    '#VALUE!' or 'n/a' - n/a combinations are unselectable instead)."""
     if isinstance(price, (int, float)):
-        return ("found", float(price), False)
-    t = n(price)
-    if t in ("c/f", "cf"):
-        return ("call_for_price", None, False)
-    if t in ("n/a", "na"):
-        return ("call_for_price", None, True)
+        return ("found", float(price))
+    if n(price) in ("c/f", "cf"):
+        return ("call_for_price", None)
     return None
 
 
@@ -201,15 +210,14 @@ def check_row(index, series, comp, size, opts, price, where):
         ok(False, f"{where}: expected 1 published rule, found {len(got)} ({key})")
         return
     g = got[0]
-    status, amount, is_na = exp
+    status, amount = exp
     # The publication proc stores call_for_price rows with Amount 0; status is
     # what matters (the runtime never charges a non-'found' row).
     if status == "found":
         good = (g["status"] == "found" and g["amount"] is not None
                 and abs(g["amount"] - amount) < 0.005)
     else:
-        good = (g["status"] == "call_for_price"
-                and (n(g["spv"]) == "n/a") == is_na)
+        good = g["status"] == "call_for_price"
     ok(good, f"{where}: sheet={price!r} db=({g['status']}, {g['amount']}, spv={g['spv']!r})")
 
 
@@ -272,9 +280,16 @@ def part_a(p15, alls, mot_hdr, motors, vcode, rules, index, series_all):
        f"{series_all}", show=True)
     fkm = [p for _r, _s, o, p in rows if n(o[0]) == "fkm"]
     ok(bool(fkm) and all(v == 0 for v in fkm), f"Pump Elastomers: STD 'FKM' = 0 for all {len(fkm)} sizes", show=True)
+    irows = block_rows(alls, IMPELLER)
+    f0 = F[0]
+    for r, size, opts, price in irows:
+        check_row(index, "1500", "IMPELLER_BALANCE", size, opts, price, f"Impeller balance row {r}")
+    ok(F[0] == f0, f"Impeller Balance: {len(irows)} rows published for 1500", show=True)
 
     pe = [x for x in rules.values() if x["series"] == "1500" and x["sheet"] not in REV04_SHEETS]
     ok(not pe, f"no 1500 rule from a Price Estimator worksheet ({len(pe)} found)", show=True)
+    na_rules = [x for x in rules.values() if n(x["spv"]) in ("n/a", "na")]
+    ok(not na_rules, f"no 'n/a' price rule in the current version ({len(na_rules)} found)", show=True)
 
 
 # ---------------------------------------------------------------- API
@@ -343,14 +358,13 @@ def component(resp, label):
 
 
 def expect_line(resp, label, exp, where):
-    """exp = (status, amount, is_na) or None (no rule -> C/F)."""
+    """exp = (status, amount) or None (no rule -> C/F)."""
     c = component(resp, label)
     if c is None:
         ok(False, f"{where}: no '{label}' line")
         return
     if exp is None or exp[0] == "call_for_price":
-        want = "N/A" if exp and exp[2] else "C/F"
-        ok(c["status"] == want and c["amount"] is None, f"{where}: want {want}, got {c['status']} {c['amount']}")
+        ok(c["status"] == "C/F" and c["amount"] is None, f"{where}: want C/F, got {c['status']} {c['amount']}")
     else:
         ok(c["status"] == "found" and c["amount"] is not None and abs(c["amount"] - exp[1]) < 0.005,
            f"{where}: sheet={exp[1]} api={c['status']} {c['amount']}")
@@ -371,6 +385,20 @@ def part_b(p15, alls, motors):
     eq = equivalence_groups()
     rows = {name: block_rows(p15, spec) for name, spec in BLOCKS.items()}
     elast = block_rows(alls, ELASTOMERS)
+    imp = block_rows(alls, IMPELLER)
+
+    # 'n/a' combinations are not selectable (PricingNA_1500_* constraints).
+    na_cells = 0
+    for name, field in NA_BLOCKS:
+        for _r, size, opts, price in rows[name]:
+            if not is_na(price):
+                continue
+            na_cells += 1
+            ctx = {"ALT_SIZE": size} if field == "PUMP_MATERIAL" else {"ALT_SIZE": size, "PUMP_MATERIAL": "vr-1"}
+            offered = [n(v) for v in evaluate(ctx).get("allowable_options", {}).get(field, [])]
+            ok(n(opts[0]) not in offered, f"n/a {size} / {opts[0]} is not selectable ({field} offered: {offered})")
+    ok(na_cells > 0, f"all {na_cells} '1500 Pricing' n/a combinations are not selectable", show=True)
+
     forced = {"COUPLING_OPTION": "coupling included", "BASEPLATE_OPTION": "baseplate included",
               "MOTOR_OPTION": "supplied by fybroc"}
     skipped = 0
@@ -409,7 +437,8 @@ def part_b(p15, alls, motors):
                 expect_line(r, "Base Pump", sheet_lookup(rows["Base + material"], eq, ["PUMP_MATERIAL"], size, [mat]),
                             f"{size} Base Pump / {mat}")
         # Every option of every single-value adder.
-        for name, spec in list(BLOCKS.items()) + [("Pump elastomers", ELASTOMERS)]:
+        extra = {"Pump elastomers": (ELASTOMERS, elast), "Impeller balance": (IMPELLER, imp)}
+        for name, spec in list(BLOCKS.items()) + [(k, v[0]) for k, v in extra.items()]:
             label, fields = spec[5], spec[6]
             if not label or not fields or name == "Base + material":
                 continue
@@ -417,7 +446,7 @@ def part_b(p15, alls, motors):
             if field is None:
                 ok(False, f"{size} {name}: no selection field {fields} in the walk")
                 continue
-            brows = elast if name == "Pump elastomers" else rows[name]
+            brows = extra[name][1] if name in extra else rows[name]
             for opt in opts.get(field, [sel0[field]]):
                 r = run({**sel0, field: opt}, f"{size} {name} {opt}")
                 if r is not None:
@@ -464,7 +493,7 @@ def part_b(p15, alls, motors):
         sel, _ = walk({**forced, **want})
         if all(n(sel.get(k)) == v for k, v in want.items()):
             r = resolve(sel)
-            expect_line(r, "Motor", ("found", float(row[-1]), False), f"priced motor {row[:10]}")
+            expect_line(r, "Motor", ("found", float(row[-1])), f"priced motor {row[:10]}")
             hit = True
             break
     ok(hit, "a priced '1500 Motors' row is selectable and shows its sheet price", show=True)

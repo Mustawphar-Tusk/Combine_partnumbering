@@ -216,7 +216,7 @@ def main():
     print(f"    offered frames with no Motor Frame code: {sorted(set(offered) - set(in_table))}")
 
     print("E. Isolation")
-    for t, exp in (("SeriesFieldOption", 3638), ("FeasibleConstraint", 4487), ("ConstraintFieldMap", 28)):
+    for t, exp in (("SeriesFieldOption", 3638), ("FeasibleConstraint", 4500), ("ConstraintFieldMap", 28)):
         v = c.execute(f"SELECT COUNT(*) FROM cfg.{t} WHERE PumpFamilyId<>?", dean).fetchone()[0]
         ok(v == exp, f"non-DEAN cfg.{t} == {exp}", str(v))
     print(f"\nRESULT: {passed} passed, {failed} failed")

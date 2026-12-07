@@ -1116,21 +1116,18 @@
             }
             const priced = components.filter(c => c.status === 'found').length;
             const cf = components.filter(c => c.status === 'C/F').length;
-            const na = components.filter(c => c.status === 'N/A').length;
             const rows = components.map(c => {
-                // C/F = price set by an application engineer; N/A = the option
-                // cannot be combined with this size. Neither is counted as $0.
-                const notPriced = c.status === 'C/F' || c.status === 'N/A';
-                const priceCell = notPriced
-                    ? `<td class="amount" style="color:#c0392b;font-weight:700">${esc(c.status)}</td>`
+                const isCF = c.status === 'C/F';
+                const priceCell = isCF
+                    ? `<td class="amount" style="color:#c0392b;font-weight:700">C/F</td>`
                     : `<td class="amount">$${Number(c.amount).toLocaleString('en-US', {minimumFractionDigits:2})}</td>`;
-                const rowStyle = notPriced ? ' style="background:#fdf3f4"' : '';
+                const rowStyle = isCF ? ' style="background:#fdf3f4"' : '';
                 return `<tr${rowStyle}><td>${esc(c.component)}</td><td style="color:var(--ink-soft)">${esc(c.selection || '')}</td>${priceCell}</tr>`;
             }).join('');
             panel.innerHTML = `
                 <h3 style="margin-top:16px;color:var(--sky-700)">Component Pricing</h3>
                 <div style="font-size:12px;color:var(--ink-soft);margin-bottom:6px">
-                    ${priced} priced &middot; <span style="color:#c0392b;font-weight:700">${cf} C/F</span> (application engineer)${na ? ` &middot; <span style="color:#c0392b;font-weight:700">${na} N/A</span> (cannot be combined)` : ''}
+                    ${priced} priced &middot; <span style="color:#c0392b;font-weight:700">${cf} C/F</span> (application engineer)
                 </div>
                 <table class="pricing-table">
                     <tr><th>Component</th><th>Selection</th><th class="amount">Price</th></tr>

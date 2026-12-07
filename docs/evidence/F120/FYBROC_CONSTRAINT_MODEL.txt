@@ -2,13 +2,13 @@
 F120.3 - FYBROC CONSTRAINT MODEL (Combination Matrix + Constraint Index + Feasible Tables)
 ============================================================================================================================================
 
-Git commit  : 8311dc3eb90df366c61c7e14015e35c610e591bd
+Git commit  : d4dc2449bf31f77291e2f3ac89953ca935c6234b
 Git clean   : False
 
 Series codes       : 1500, 1530, 1600, 1630, 2530, 3000, 5500, 5530
 Distinct sizes     : 80
 Combination fields : 34
-Constraint index   : 34 entries
+Constraint index   : 36 entries
 Feasible tables    : 29 tables
 
 ============================================================================================================================================
@@ -155,6 +155,12 @@ CONSTRAINT INDEX
 
   NO TABLE (series-derived) Shaft Material x Sleeve x Wetted Hardware  [NOT RESOLVED]
     Wetted hardware should match Shaft if No Sleeve, Otherwise, it should match sleeve.
+
+  PricingNA_1500_FlangeType Alt Size x Flange Type  [10 rows]
+    Rev0.4 '1500 Pricing': Flange Type price is n/a for these sizes (cannot be combined).
+
+  PricingNA_1500_PumpMaterial Alt Size x Pump Material  [3 rows]
+    Rev0.4 '1500 Pricing': Pump Material price is n/a for these sizes (cannot be combined).
 
 ============================================================================================================================================
 FEASIBLE CONSTRAINT TABLES

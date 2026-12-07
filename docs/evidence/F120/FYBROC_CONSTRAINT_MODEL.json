@@ -3,8 +3,8 @@
   "step": "F120.3",
   "roadmap_version": "1.0",
   "milestone": "F120",
-  "generated_utc": "2026-09-28T18:22:48.959863+00:00",
-  "git_commit": "8311dc3eb90df366c61c7e14015e35c610e591bd",
+  "generated_utc": "2026-12-07T21:42:21.382770+00:00",
+  "git_commit": "d4dc2449bf31f77291e2f3ac89953ca935c6234b",
   "git_working_tree_clean": false,
   "combination_matrix": {
     "series_codes": [
@@ -30138,6 +30138,107 @@
       "description": "Wetted hardware should match Shaft if No Sleeve, Otherwise, it should match sleeve.",
       "series_applicability": "ALL_SERIES",
       "resolved_table": null
+    },
+    {
+      "option1": "Alt Size",
+      "option2": "Flange Type",
+      "option3": null,
+      "table_name": "PricingNA_1500_FlangeType",
+      "description": "Rev0.4 '1500 Pricing': Flange Type price is n/a for these sizes (cannot be combined).",
+      "series_applicability": "1500_ONLY",
+      "resolved_table": {
+        "headers": [
+          "Alt Size",
+          "Flange Type",
+          "Allowed?"
+        ],
+        "row_count": 10,
+        "rows": [
+          {
+            "Alt Size": "1x1.5x6",
+            "Flange Type": "DIN/ISO Flange",
+            "Allowed?": "Not Allowed"
+          },
+          {
+            "Alt Size": "1.5x3x6",
+            "Flange Type": "DIN/ISO Flange",
+            "Allowed?": "Not Allowed"
+          },
+          {
+            "Alt Size": "1x1.5x8",
+            "Flange Type": "DIN/ISO Flange",
+            "Allowed?": "Not Allowed"
+          },
+          {
+            "Alt Size": "1.5x3x10",
+            "Flange Type": "DIN/ISO Flange",
+            "Allowed?": "Not Allowed"
+          },
+          {
+            "Alt Size": "2x3x13",
+            "Flange Type": "DIN/ISO Flange",
+            "Allowed?": "Not Allowed"
+          },
+          {
+            "Alt Size": "1x1.5x6",
+            "Flange Type": "JIS Flange",
+            "Allowed?": "Not Allowed"
+          },
+          {
+            "Alt Size": "1.5x3x6",
+            "Flange Type": "JIS Flange",
+            "Allowed?": "Not Allowed"
+          },
+          {
+            "Alt Size": "1x1.5x8",
+            "Flange Type": "JIS Flange",
+            "Allowed?": "Not Allowed"
+          },
+          {
+            "Alt Size": "1.5x3x10",
+            "Flange Type": "JIS Flange",
+            "Allowed?": "Not Allowed"
+          },
+          {
+            "Alt Size": "2x3x13",
+            "Flange Type": "JIS Flange",
+            "Allowed?": "Not Allowed"
+          }
+        ]
+      }
+    },
+    {
+      "option1": "Alt Size",
+      "option2": "Pump Material",
+      "option3": null,
+      "table_name": "PricingNA_1500_PumpMaterial",
+      "description": "Rev0.4 '1500 Pricing': Pump Material price is n/a for these sizes (cannot be combined).",
+      "series_applicability": "1500_ONLY",
+      "resolved_table": {
+        "headers": [
+          "Alt Size",
+          "Pump Material",
+          "Allowed?"
+        ],
+        "row_count": 3,
+        "rows": [
+          {
+            "Alt Size": "10x12x16",
+            "Pump Material": "VR-1A",
+            "Allowed?": "Not Allowed"
+          },
+          {
+            "Alt Size": "10x12x16",
+            "Pump Material": "VR-1A BPO/DMA",
+            "Allowed?": "Not Allowed"
+          },
+          {
+            "Alt Size": "10x12x16",
+            "Pump Material": "EY-2",
+            "Allowed?": "Not Allowed"
+          }
+        ]
+      }
     }
   ],
   "feasible_tables": {

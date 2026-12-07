@@ -340,6 +340,57 @@ def compile_feasible_constraints(ws_fc) -> dict[str, dict[str, Any]]:
 
 
 # ---------------------------------------------------------------------------
+# Section 4 - '1500 Pricing' n/a cells (engineering: cannot be combined)
+# ---------------------------------------------------------------------------
+
+PRICING_HEADER_ROW = 5
+PRICING_DATA_START = 6
+PRICING_LAST_ROW = 119          # longest single-option block (base + material)
+PRICING_LAST_COL = 80           # CB, end of the Flange Type block
+
+
+def compile_pricing_na_exclusions(ws_p) -> list[dict[str, Any]]:
+    """Turn every 'n/a' price in a '1500 Pricing' (Alt Size, <option>, Price)
+    block into a NOT-ALLOWED (Alt Size x option) constraint for series 1500.
+
+    Engineering pricing guidance: a size whose price shows 'n/a' cannot be
+    combined with that option, so it must not be selectable (and it is not
+    published as a price). One constraint table per option field, named
+    'PricingNA_1500_<Field>', loaded like any Feasible Constraints table.
+    Values use the selectable vocabulary ('_' -> ' ').
+    """
+    rows = [r for r in ws_p.iter_rows(min_row=1, max_row=PRICING_LAST_ROW,
+                                      max_col=PRICING_LAST_COL, values_only=True)]
+    hdr = rows[PRICING_HEADER_ROW - 1]
+    by_label: dict[str, list[dict[str, str]]] = {}
+    for c in range(len(hdr) - 2):
+        if _str(hdr[c]) != "Alt Size" or _str(hdr[c + 2]) not in ("Price", "Adder"):
+            continue
+        label = _str(hdr[c + 1])
+        if not label:
+            continue
+        for r in rows[PRICING_DATA_START - 1:]:
+            size, opt, price = _str(r[c]), _str(r[c + 1]), _str(r[c + 2])
+            if size and opt and price and price.lower() in ("n/a", "na"):
+                by_label.setdefault(label, []).append({
+                    "Alt Size": size, label: opt.replace("_", " "),
+                    "Allowed?": "Not Allowed"})
+    entries = []
+    for label, data in sorted(by_label.items()):
+        name = "PricingNA_1500_" + label.replace(" ", "")
+        entries.append({
+            "option1": "Alt Size", "option2": label, "option3": None,
+            "table_name": name,
+            "description": f"Rev0.4 '1500 Pricing': {label} price is n/a for these "
+                           f"sizes (cannot be combined).",
+            "series_applicability": "1500_ONLY",
+            "resolved_table": {"headers": ["Alt Size", label, "Allowed?"],
+                               "row_count": len(data), "rows": data},
+        })
+    return entries
+
+
+# ---------------------------------------------------------------------------
 # Main builder
 # ---------------------------------------------------------------------------
 
@@ -353,6 +404,7 @@ def build_model(repo_root: Path) -> dict[str, Any]:
     combination_matrix = compile_combination_matrix(wb["Constraints"])
     constraint_index = compile_constraint_index(wb["Constraint Index"])
     feasible_tables = compile_feasible_constraints(wb["Feasible Constraints"])
+    pricing_na = compile_pricing_na_exclusions(wb["1500 Pricing"])
 
     wb.close()
 
@@ -361,6 +413,7 @@ def build_model(repo_root: Path) -> dict[str, Any]:
         tname = entry.get("table_name")
         if tname and tname in feasible_tables:
             entry["resolved_table"] = feasible_tables[tname]
+    constraint_index.extend(pricing_na)
 
     return {
         "step": STEP,

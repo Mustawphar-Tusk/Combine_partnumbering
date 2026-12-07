@@ -171,9 +171,8 @@ export interface ComponentPrice {
   component: string;
   selection: string | null;
   amount: number | null;
-  /** found = priced (0 = STD / no charge); C/F = price set by an application
-   *  engineer; N/A = the option cannot be combined with this size. */
-  status: "found" | "C/F" | "N/A";
+  /** found = priced (0 = STD / no charge); C/F = price set by an application engineer. */
+  status: "found" | "C/F";
   detail?: unknown;
 }
 

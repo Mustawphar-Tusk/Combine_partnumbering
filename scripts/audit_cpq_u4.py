@@ -51,7 +51,7 @@ CONFIGURATOR = f"u4-cfg-{RUN}"    # has create_quote but NOT author_quote
 
 # Frozen isolation baseline (from the project watermarks).
 WATERMARKS = {
-    "cfg.FeasibleConstraint": ("SELECT COUNT(*) FROM cfg.FeasibleConstraint", 4733),  # 4487 non-DEAN + 246 DEAN (Dean revision D-R1)
+    "cfg.FeasibleConstraint": ("SELECT COUNT(*) FROM cfg.FeasibleConstraint", 4746),  # 4500 non-DEAN (4487 + 13 Rev0.4 1500 pricing n/a) + 246 DEAN
     "non-Dean cfg.SeriesFieldOption": (
         "SELECT COUNT(*) FROM cfg.SeriesFieldOption sfo "
         "JOIN cfg.PumpFamily pf ON pf.PumpFamilyId=sfo.PumpFamilyId "

@@ -136,13 +136,7 @@ Motor C/F; total 8,370 (was 5,434 with seal, coupling and baseplate C/F).
 
 ## 6. Known gaps (not fixed)
 
-- **Flange 'n/a' is still selectable.** The constraint sheet (ConstraintTable2) blocks only
-  2x3x13 DIN/ISO. The other n/a sizes (DIN/ISO: 1x1.5x6, 1.5x3x6, 1x1.5x8, 1.5x3x10; JIS:
-  1x1.5x6, 1.5x3x6, 1x1.5x8, 1.5x3x10, 2x3x13) now show `N/A` in pricing but can be
-  chosen. Blocking them is a constraint change and needs an engineering decision. Base
-  n/a materials are already not offered.
-- **Impeller Balance 'dynamic balancing'** shows C/F: the sheet label is
-  'Supplied_by_Fybroc'. Not in this guidance; a one-line pricing equivalence would fix it.
+- Flange n/a selectability and Impeller Balance C/F: resolved, see §6a.
 - **Performance testing 'NPSHr' options** have no sheet row and show C/F.
 - **Pricing status** (`found` / `partial`) still considers base and seal only.
 - **Series 1530-3000** remain on retained Price Estimator base + seal rows (outside this
@@ -151,10 +145,37 @@ Motor C/F; total 8,370 (was 5,434 with seal, coupling and baseplate C/F).
   own flush table is published). 5500 seal was C/F before and after.
 - Part B checks 4 sizes; Part A checks every row.
 
+## 6a. Follow-up (owner decision): n/a removed, Impeller Balance bridged
+
+The owner ruled that 'n/a' cells are not useful: they must not exist as price rules
+and must not be selectable. This supersedes the `N/A` display status above.
+
+- **Removed from the database:** 39 'n/a' price rules (and their 78 conditions) deleted
+  from the current version (id 10): 1500 BASE_PUMP 3, 1500 FLANGE_TYPE 10, 5500
+  BASE_PUMP 26. No `price.PriceAdjustmentRow` referenced them. Version 10 is now
+  62,087 rules / 255,070 conditions, identical to a fresh compile + merge.
+- **Not published again:** the compiler skips 'n/a' cells; the `N/A` runtime status and
+  the UI `N/A` label were removed.
+- **Not selectable:** `scripts/compile_fybroc_constraint_model.py` turns every '1500
+  Pricing' (Alt Size, option, Price) n/a cell into a NOT-ALLOWED feasible constraint
+  (`PricingNA_1500_FlangeType` 10 rows, `PricingNA_1500_PumpMaterial` 3 rows, scope
+  `1500_ONLY`), loaded by `scripts/load_constraints_to_sql.py`. Fybroc
+  `cfg.FeasibleConstraint` 4,487 -> 4,500; the 4,487 sheet rows (and Dean's 246) are
+  byte-identical before and after the reload (content hash unchanged). The isolation
+  baselines in `audit_dean_codependencies`, `audit_dean_seal`, `audit_dean_motor`,
+  `audit_dean_revision` and `audit_cpq_u4` were updated to 4,500 / 4,746.
+- **5500 n/a:** not turned into constraints. VR-1V is never offered on 5500, and EY-2 is
+  n/a only for some settings (a material x setting rule the 5500 base pricing does not
+  model). Their price rules were deleted as above.
+- **Impeller Balance:** pricing equivalence 'Dynamic Balancing' = 'Supplied_by_Fybroc'
+  (`pricing_only_fields`), so it now shows the sheet price instead of C/F.
+
 ## 7. Reproduce
 
 ```
 $env:PYTHONPATH="."
+uv run python scripts/compile_fybroc_constraint_model.py   # adds PricingNA_1500_* tables
+uv run python scripts/load_constraints_to_sql.py
 uv run python scripts/compile_fybroc_rev04_pricing.py --all
 uv run python scripts/merge_rev04_over_price_estimator.py
 uv run python scripts/publish_fybroc_combined_pricing.py --input exports/fybroc_merged_pricing.json --version-code FYBROC-REV04-MERGE-20260826-V3 --effective-from 2026-08-26

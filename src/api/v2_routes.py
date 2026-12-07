@@ -2991,25 +2991,24 @@ async def resolve_configured_product(family: str, body: ResolveRequest, request:
         # components are priced vs still C/F. Order follows configuration flow.
         component_pricing: list[dict] = []
 
-        def _add_component(label, selection_value, amount=None, detail=None, status=None):
+        def _add_component(label, selection_value, amount=None, detail=None):
             """Record a component in the tracking breakdown. amount=None => C/F
-            (price determined by an application engineer), unless status='N/A'
-            (the source marks the option 'n/a' for this size: it cannot be
-            combined). selection_value is what the user chose for this component
-            (shown so a reviewer can see which selection drives the price / C/F)."""
+            (price determined by an application engineer). selection_value is
+            what the user chose for this component (shown so a reviewer can see
+            which selection drives the price / C/F)."""
             component_pricing.append({
                 "component": label,
                 "selection": (str(selection_value)
                               if selection_value not in (None, "") else None),
                 "amount": (float(amount) if amount is not None else None),
-                "status": status or ("found" if amount is not None else "C/F"),
+                "status": ("found" if amount is not None else "C/F"),
                 "detail": detail,
             })
 
         def _record(label, selection_value, hit):
             """Record a lookup result `hit` = (amount, detail, kind) or None.
-            kind: 'found' (priced; 0 = STD / no charge), 'cf' (C/F row) or 'na'
-            ('n/a' row: cannot be combined). None = no rule => C/F."""
+            kind: 'found' (priced; 0 = STD / no charge) or 'cf' (C/F row).
+            None = no rule => C/F."""
             if hit is None:
                 _add_component(label, selection_value, None)
                 return
@@ -3017,20 +3016,17 @@ async def resolve_configured_product(family: str, body: ResolveRequest, request:
             if kind == "found":
                 pricing.append({"component": label, "amount": amount, "detail": detail})
                 _add_component(label, selection_value, amount, detail)
-            elif kind == "na":
-                _add_component(label, selection_value, None,
-                               "Not available for this size (n/a)", status="N/A")
             else:
                 _add_component(label, selection_value, None, detail)
 
         def _hit(row):
-            """(Amount, SourceOptionValue, PricingStatus, SourcePriceValue) -> hit."""
+            """(Amount, SourceOptionValue, PricingStatus, ...) -> hit. A
+            call_for_price row is stored with Amount 0, so status decides."""
             if row is None:
                 return None
             if row[2] == "found" and row[0] is not None:
                 return float(row[0]), row[1], "found"
-            na = str(row[3] or "").strip().lower() in ("n/a", "na")
-            return None, row[1], ("na" if na else "cf")
+            return None, row[1], "cf"
 
         size_val = body.selections.get("ALT_SIZE") or body.selections.get("SIZE") or ""
         size_upper = size_val.upper()
@@ -3084,7 +3080,7 @@ async def resolve_configured_product(family: str, body: ResolveRequest, request:
                 mat_patterns.append(f"%{md.replace(' ', '%')}%")
 
         # Base pump price - try each material pattern until one matches. A matched
-        # C/F or n/a row is final (no fallback to another material's price).
+        # C/F row is final (no fallback to another material's price).
         base_row = None
         for mat_pattern in mat_patterns:
             base_row = cursor.execute("""
@@ -3173,7 +3169,7 @@ async def resolve_configured_product(family: str, body: ResolveRequest, request:
             overflow the 2100-parameter limit for large tables like TAILPIPE).
             The resolved (field, normalized-value) pairs are passed as a JSON
             array; a rule matches iff it has NO condition whose normalized value
-            is absent from that array. A priced row wins over a C/F / n/a row."""
+            is absent from that array. A priced row wins over a C/F row."""
             sel_pairs = []
             for fc in cond_fields:
                 v = _derived_selection(fc)
@@ -3402,8 +3398,8 @@ async def resolve_configured_product(family: str, body: ResolveRequest, request:
         # Each adder table is keyed by series + size + one driving selection; the
         # published PriceRule denormalizes that value into SourceOptionValue.
         # A 0 amount is the STD / no-charge option (included in the base price).
-        # A C/F row (or no row) shows C/F; an 'n/a' row shows N/A (cannot be
-        # combined with this size).
+        # A C/F row (or no row) shows C/F. 'n/a' combinations are not priced and
+        # not selectable (PricingNA_1500_* feasible constraints).
         #
         # (component_code, display label, selection field(s) - first present wins)
         ADDER_COMPONENTS = [
@@ -3439,7 +3435,7 @@ async def resolve_configured_product(family: str, body: ResolveRequest, request:
             The selectable vocabulary can differ from the pricing vocabulary
             (e.g. selection 'no suction discharge taps' vs priced
             'Not_Supplied_by_Fybroc'), so the raw selection AND every member of
-            its equivalence group are tried. A priced row wins over C/F / n/a."""
+            its equivalence group are tried. A priced row wins over C/F."""
             if not selection_value:
                 return None
             candidates = [selection_value] + sorted(

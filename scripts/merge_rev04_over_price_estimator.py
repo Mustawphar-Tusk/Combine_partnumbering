@@ -11,9 +11,9 @@ Merge rules:
      kept ONLY for series Rev0.4 does not price (1530, 1550, 1600, 1630, 1650,
      2530, 2580, 2630, 3000). Every V3 row for an adopted series (1500, 5500) is
      dropped: Rev0.4 is the sole source there.
-  2. Every Rev0.4 row is added: priced ('found'), 'C/F' (call_for_price, no
-     amount) and 'n/a' (call_for_price with source value 'n/a' = cannot be
-     combined). Zero-priced rows are STD / no-charge options.
+  2. Every Rev0.4 row is added: priced ('found') and 'C/F' (call_for_price, no
+     amount). Zero-priced rows are STD / no-charge options. 'n/a' cells are not
+     in the compile output (they are not prices).
   3. Series-less Rev0.4 blocks are stamped to series per the profile's
      `series_less_scope` (first matching rule wins). 'All Series Pricing' Pump
      Elastomers applies to every Fybroc series (engineering); the other
@@ -153,8 +153,7 @@ def main():
             classification.append({
                 "component": c["component_code"], "series": tgt,
                 "size": c.get("source_size_value"), "option": c.get("option_value"),
-                "class": "rev04_" + ("na" if str(c.get("source_price_value") or "").strip().lower()
-                                     in ("n/a", "na") else c["pricing_status"]),
+                "class": "rev04_" + c["pricing_status"],
                 "new_amount": c["amount"], "cell": f"{c['worksheet_name']}!{c['source_cell']}"})
 
     # De-dup with the publisher's exact staging key so SQL's 51005 check

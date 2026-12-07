@@ -1108,8 +1108,11 @@ baseplate hardware, flush, C-face, cyclone, coupling guard, coupling/baseplate
 (incl. by-others $0), N/A status, no Tailpipe on 1500; Pump Elastomers on all
 series; CPQ Conversion removed (engineering) and audit_fybroc_motor_cpq retired.
 audit_fybroc_pricing rewritten 11043/0; gate ALL CORRECTIONS INTACT; Dean
-pricing 22/22, seal 115/115; isolation counts unchanged. Open: flange n/a still
-selectable (constraint decision). See
+pricing 22/22, seal 115/115; isolation counts unchanged. Follow-up (owner):
+'n/a' cells are garbage - 39 n/a price rules deleted and never published, the 13
+'1500 Pricing' n/a combinations made unselectable (PricingNA_1500_* feasible
+constraints, 4487 -> 4500 Fybroc rows, sheet rows unchanged), Impeller Balance
+bridged; audit_fybroc_pricing 11103/0, gate ALL CORRECTIONS INTACT. See
 docs/evidence/REV04_PRICING/REV04_1500_PRICING_GUIDANCE_EXIT.md.
 
 CHANGE (v1.34): Dean PN DROPS Additional Options + Testing & Documentation

@@ -63,7 +63,7 @@ SEAL_CODEP_FIELDS = {
 
 # Isolation baseline: FYBROC cfg.FeasibleConstraint row count must not change.
 # (Confirmed live at the start of this milestone.)
-FYBROC_FEASIBLE_BASELINE = 4487
+FYBROC_FEASIBLE_BASELINE = 4500  # 4487 sheet rows + 13 Rev0.4 1500 pricing n/a exclusions
 
 _passed = 0
 _failed = 0

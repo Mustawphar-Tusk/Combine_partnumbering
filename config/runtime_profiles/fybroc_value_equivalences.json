@@ -430,6 +430,11 @@
         {"canonical_key": "NOT_INCLUDED", "values": ["Not_Supplied_by_Fybroc", "Not Included"]},
         {"canonical_key": "INCLUDED", "values": ["Supplied by Fybroc", "By Fybroc"]}
       ]
+    },
+    "IMPELLER_BALANCE": {
+      "equivalence_groups": [
+        {"canonical_key": "INCLUDED", "values": ["Supplied_by_Fybroc", "Dynamic Balancing"]}
+      ]
     }
   }
 }
