@@ -123,7 +123,7 @@ def create_app(
         title=(
             settings.title
             if settings
-            else "Pump Configuration API"
+            else "Pump Configurator API"
         ),
         version=(
             settings.version

@@ -38,7 +38,7 @@ class ApiSettings:
     token_secret: str
     connection_string: str
     environment: str = "development"
-    title: str = "Pump Configuration API"
+    title: str = "Pump Configurator API"
     version: str = "0.19.0"
     docs_enabled: bool = True
 
@@ -111,7 +111,7 @@ class ApiSettings:
             ).strip(),
             title=os.getenv(
                 "API_TITLE",
-                "Pump Configuration API",
+                "Pump Configurator API",
             ).strip(),
             version=os.getenv(
                 "API_VERSION",

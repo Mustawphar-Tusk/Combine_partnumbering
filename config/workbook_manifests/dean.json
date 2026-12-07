@@ -10,13 +10,13 @@
       "processing_order": 10
     },
     {
-      "pattern": "PumpConfiguration_Logic.xlsm",
+      "pattern": "PumpConfiguration_Logic_0.1.xlsm",
       "role": "configuration_logic",
       "required": true,
       "processing_order": 20
     },
     {
-      "pattern": "Copy of Motor Numbering.xlsm",
+      "pattern": "Motor Numbering.xlsm",
       "role": "motor_numbering_and_pricing_candidate",
       "required": false,
       "processing_order": 30
@@ -26,6 +26,18 @@
       "role": "pricing_matrix_candidate",
       "required": false,
       "processing_order": 40
+    },
+    {
+      "pattern": "SealNumbering.xlsx",
+      "role": "seal_numbering",
+      "required": false,
+      "processing_order": 50
+    },
+    {
+      "pattern": "DeanMasterConfig_v14*.xlsm",
+      "role": "master_configuration",
+      "required": false,
+      "processing_order": 60
     }
   ]
 }

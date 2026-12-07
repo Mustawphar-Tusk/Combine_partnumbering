@@ -4,7 +4,7 @@
   "folder_name": "Fybroc",
   "workbooks": [
     {
-      "pattern": "Fybroc Configuration Rev0.3.xlsx",
+      "pattern": "Fybroc Configuration Rev0.4.xlsx",
       "role": "attributes_and_constraints",
       "required": true,
       "processing_order": 10
