@@ -15,7 +15,10 @@
   "_phase_a_note": "Phase A keeps CURRENT runtime granularity: one base price per size+material. 5500 base varies by Setting/Length (68/78 combos), so we take the standard Setting==1 base price (78 combos, unambiguous). Full setting/length-aware 5500 base pricing is Phase B.",
   "phase_a_blocks": [
     {"sheet": "1500 Pricing", "description_contains": "Base Price", "component_code": "BASE_PUMP", "condition_fields": ["Pump Material"]},
-    {"sheet": "5500 Pricing", "description_contains": "Base Price", "component_code": "BASE_PUMP", "condition_fields": ["Pump Material"], "row_filter": {"Setting": "1"}},
+    {"sheet": "5500 Pricing", "description_contains": "Base Price", "component_code": "BASE_PUMP", "condition_fields": ["Pump Material", "Setting"], "required_fields": ["Setting"], "_note": "5500 base = size + setting (standard setting mode)."},
+    {"sheet": "5500 Pricing", "description_contains": "Base Price", "component_code": "BASE_PUMP", "condition_fields": ["Pump Material", "Length"], "_note": "5500 base = size + length (custom length mode); every length row."},
+    {"sheet": "5500 Pricing", "description_contains": "Base Price", "component_code": "SETTING_GROUP", "condition_fields": ["Setting"], "required_fields": ["Setting"], "lookup_value_header": "Price conversion", "_note": "Lookup, not a price: the setting group ('1-4', '5-9', ...) of a size + setting. The shaft x sleeve adder is keyed by it."},
+    {"sheet": "5500 Pricing", "description_contains": "Base Price", "component_code": "SETTING_GROUP", "condition_fields": ["Length"], "lookup_value_header": "Price conversion", "_note": "Lookup: setting group of a size + custom length."},
     {"sheet": "1500 Pricing", "description_contains": "Mechanical Seal Pricing", "component_code": "SEAL", "condition_fields": ["Seal Mfg", "Seal Option", "Seal Type", "Seal Materials", "Seal Elastomers"]}
   ],
   "_phase_b_note": "Full component set. ComponentCode keyed off the row-3 description (robust to the Sound-Level block's mislabeled 'Vibration Testing' option header). 5500 base still Setting==1 (Phase A); full setting/length base pricing not modeled at runtime yet. Motor tables are flat (see phase_b_motor_tables).",
@@ -43,7 +46,9 @@
     {"sheet": "1500 Pricing", "description_contains": "Adder for C-Face Adaptor", "component_code": "C_FACE_ADAPTOR", "condition_fields": ["C-Face Adaptor"], "_note": "The block's Frame Size column (DT) is empty in Rev0.4, so the adder is keyed by size + C-Face Adaptor only."},
 
     {"sheet": "5500 Pricing", "description_contains": "Adder for Shaft Sleeve", "component_code": "SLEEVE", "condition_fields": ["Sleeve"]},
-    {"sheet": "5500 Pricing", "description_contains": "Adder for Tailpipe", "component_code": "TAILPIPE", "condition_fields": ["Pump Material", "Wetted Hardware", "Tailpipe Length"]},
+    {"sheet": "5500 Pricing", "description_contains": "Adder for Shaft and Shaft Sleeve", "component_code": "SHAFT_MATERIAL", "condition_fields": ["Setting", "Shaft Material", "Sleeve"], "price_header": "Shaft Adder", "field_aliases": {"Setting": "SETTING_GROUP"}, "_note": "Shaft adder (col X) per size + setting group + allowed shaft x sleeve. The sleeve part (col Y) equals the Shaft Sleeve adder (N:Q), which is charged separately, so Sleeve + Shaft == col Z (verified by the audit). 'n/a' = combination not allowed."},
+    {"sheet": "5500 Pricing", "description_contains": "Adder for Tailpipe", "component_code": "TAILPIPE", "condition_fields": ["Pump Material", "Wetted Hardware", "Tailpipe Length"], "field_aliases": {"Wetted Hardware": "TAILPIPE_WETTED_MATERIAL"}, "_note": "'Wetted Hardware' here is the wetted-hardware MATERIAL (316 SS / Carp-20 / Hast-C / Titanium), resolved at runtime from the shaft material or the wetted-hardware selection. '-' = not applicable (skipped)."},
+    {"sheet": "5500 Pricing", "description_contains": "Adder for Wetted Hardware", "component_code": "WETTED_HARDWARE", "condition_fields": ["Wetted Hardware", "Shaft Wetted Hardware", "Wetted Hardware Selection"]},
     {"sheet": "5500 Pricing", "description_contains": "Coupling Adder", "component_code": "COUPLING", "condition_fields": ["F_MotorHpRpm", "F_Frame_Size", "F_Coupling_Option"]},
     {"sheet": "5500 Pricing", "description_contains": "Flush Pricing", "component_code": "FLUSH", "condition_fields": ["Flush Material", "Flush"]},
     {"sheet": "5500 Pricing", "description_contains": "Adder for Performance Testing", "component_code": "PERFORMANCE_TESTING", "condition_fields": ["Performance Testing"]},

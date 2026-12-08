@@ -3030,6 +3030,120 @@ async def resolve_configured_product(family: str, body: ResolveRequest, request:
 
         size_val = body.selections.get("ALT_SIZE") or body.selections.get("SIZE") or ""
         size_upper = size_val.upper()
+
+        # ---- Multi-condition price lookup (Fybroc Rev0.4 tables) ----
+        # A Rev0.4 price table is keyed by several selection fields at once,
+        # stored as one price.PriceCondition row per field. A rule prices the
+        # config only if EVERY one of its conditions is satisfied by the resolved
+        # selections. Selection values are expanded with their pricing
+        # equivalence group (config/runtime_profiles/<family>_value_equivalences
+        # .json), so e.g. 'no coupling' matches the table's 'By_Others' row.
+        _equiv_map = _value_equivalence_map(family_upper)
+
+        def _norm(v) -> str:
+            return str(v or "").strip().lower().replace("_", " ")
+
+        def _equivalents(field_code: str, value) -> set[str]:
+            """Normalized value + every member of its equivalence group."""
+            out = {_norm(value)}
+            fm = _equiv_map.get(_EQUIV_FIELD_ALIAS.get(field_code, field_code), {})
+            nsel = _norm_equiv(value)
+            members = fm.get(nsel)
+            if not members:
+                for k, vs in fm.items():
+                    if k.startswith("prefix:") and nsel.startswith(k[len("prefix:"):]):
+                        members = vs
+                        break
+            for m in (members or ()):
+                out.add(_norm(str(m).rstrip("*")))
+            return out
+
+        def _derived_selection(field_code: str) -> str | None:
+            """Resolve a condition FieldCode to a value from the selections,
+            including derived fields the price tables use."""
+            sels = body.selections
+            fc = field_code.upper()
+            if fc == "SIZE":
+                return sels.get("ALT_SIZE") or sels.get("SIZE")
+            if fc in ("F_MOTORHPRPM",):
+                hp = sels.get("MOTOR_HP"); rpm = sels.get("MOTOR_RPM")
+                return f"{hp}-{rpm}" if hp and rpm else None
+            if fc in ("F_FRAME_SIZE",):
+                return sels.get("FRAME_SIZE")
+            if fc in ("F_COUPLING_OPTION",):
+                return sels.get("COUPLING_OPTION")
+            # 5500 (Rev0.4 '5500 Pricing'): the setting group ('1-4', '5-9', ...)
+            # of the chosen size + setting (or custom length), from the
+            # SETTING_GROUP lookup rows compiled from the base-price block.
+            if fc == "SETTING_GROUP":
+                if "SETTING_GROUP" not in _derived_cache:
+                    hit = _price_multi_condition("SETTING_GROUP", _setting_or_length_fields(["SIZE"]))
+                    _derived_cache["SETTING_GROUP"] = hit[1] if hit else None
+                return _derived_cache["SETTING_GROUP"]
+            # Wetted hardware: 'match shaft material' means the wetted hardware is
+            # the shaft material; 'select material' uses the chosen material.
+            _matches_shaft = str(sels.get("WETTED_HARDWARE", "")).strip().lower() == "match shaft material"
+            if fc == "SHAFT_WETTED_HARDWARE":
+                return sels.get("SHAFT_MATERIAL")
+            if fc == "WETTED_HARDWARE_SELECTION":
+                return sels.get("SHAFT_MATERIAL") if _matches_shaft else sels.get(fc)
+            if fc == "TAILPIPE_WETTED_MATERIAL":
+                return sels.get("SHAFT_MATERIAL") if _matches_shaft else sels.get("WETTED_HARDWARE_SELECTION")
+            # default: same-named selection field
+            return sels.get(fc)
+
+        _derived_cache: dict = {}
+
+        def _setting_or_length_fields(prefix: list[str]) -> list[str]:
+            """5500 setting/length key: 'custom length' mode keys on LENGTH,
+            otherwise on SETTING (standard setting)."""
+            mode = str(body.selections.get("SETTING/LENGTH", "")).strip().lower()
+            if mode == "custom length" or not body.selections.get("SETTING"):
+                return prefix + ["LENGTH"]
+            return prefix + ["SETTING"]
+
+        def _price_multi_condition(component_code: str, cond_fields: list[str]):
+            """Find a current PriceRule for this component+series whose EVERY
+            condition matches the resolved selections. Returns a hit
+            (amount, detail, kind) - see _record - or None if no rule matches.
+
+            The match is done entirely in SQL (no per-rule IN list, which would
+            overflow the 2100-parameter limit for large tables like TAILPIPE).
+            The resolved (field, normalized-value) pairs are passed as a JSON
+            array; a rule matches iff it has NO condition whose normalized value
+            is absent from that array. A priced row wins over a C/F row."""
+            sel_pairs = []
+            for fc in cond_fields:
+                v = _derived_selection(fc)
+                if v is None or str(v).strip() == "":
+                    # A required condition field has no selection value -> this
+                    # component cannot be priced for this config.
+                    return None
+                for ev in _equivalents(fc.upper(), v):
+                    sel_pairs.append({"f": fc.upper(), "v": ev})
+            sel_json = json.dumps(sel_pairs)
+            size_v = (body.selections.get("ALT_SIZE") or body.selections.get("SIZE") or "").upper()
+            row = cursor.execute("""
+                SELECT TOP 1 pr.Amount, pr.SourceOptionValue, pr.PricingStatus, pr.SourcePriceValue
+                FROM price.PriceRule pr
+                JOIN price.PriceBookVersion pbv ON pbv.PriceBookVersionId = pr.PriceBookVersionId AND pbv.IsCurrent = 1
+                WHERE pr.ComponentCode = ? AND pr.IsActive = 1
+                  AND (pr.SeriesCode = ? OR pr.SeriesCode LIKE ?)
+                  AND (pr.SourceSizeValue IS NULL OR UPPER(pr.SourceSizeValue) = ? OR UPPER(pr.SourceSizeValue) LIKE ?)
+                  AND NOT EXISTS (
+                      SELECT 1 FROM price.PriceCondition pc
+                      WHERE pc.PriceRuleId = pr.PriceRuleId
+                        AND NOT EXISTS (
+                            SELECT 1 FROM OPENJSON(?) WITH (f varchar(100) '$.f', v nvarchar(400) '$.v') s
+                            WHERE s.f = UPPER(pc.FieldCode)
+                              AND s.v = LOWER(REPLACE(LTRIM(RTRIM(pc.ComparisonValue)), '_', ' '))
+                        )
+                  )
+                ORDER BY CASE WHEN pr.PricingStatus = 'found' THEN 0 ELSE 1 END, pr.Priority
+            """, component_code, body.series, f"{body.series}%",
+                 size_v, f"{size_v}%", sel_json).fetchone()
+            return _hit(row)
+
         material_display = body.selections.get("PUMP_MATERIAL", "").lower()
 
         # Normalize material for matching against price.PriceRule SourceOptionValue.
@@ -3082,6 +3196,15 @@ async def resolve_configured_product(family: str, body: ResolveRequest, request:
         # Base pump price - try each material pattern until one matches. A matched
         # C/F row is final (no fallback to another material's price).
         base_row = None
+        # 5500 (Rev0.4 '5500 Pricing' F:L): base price = size + setting (or
+        # custom length) + pump material. A matched C/F row is final.
+        _is_setting_priced = family_upper != "DEAN" and bool(
+            body.selections.get("SETTING") or body.selections.get("LENGTH"))
+        if _is_setting_priced:
+            # No fallback to a material-only lookup: that would ignore the setting.
+            _record("Base Pump", size_val, _price_multi_condition(
+                "BASE_PUMP", _setting_or_length_fields(["SIZE", "PUMP_MATERIAL"])))
+            mat_patterns = []
         for mat_pattern in mat_patterns:
             base_row = cursor.execute("""
                 SELECT TOP 1 pr.Amount, pr.SourceOptionValue, pr.PricingStatus, pr.SourcePriceValue
@@ -3096,7 +3219,9 @@ async def resolve_configured_product(family: str, body: ResolveRequest, request:
             if base_row:
                 break
 
-        if base_row:
+        if _is_setting_priced:
+            pass  # recorded above
+        elif base_row:
             _record("Base Pump", size_val, _hit(base_row))
         else:
             # Fallback: any price for this size in this series family
@@ -3115,92 +3240,6 @@ async def resolve_configured_product(family: str, body: ResolveRequest, request:
                 _add_component("Base Pump (std material)", size_val, float(base_row2[0]), base_row2[1])
             else:
                 _add_component("Base Pump", size_val, None)
-
-        # ---- Multi-condition price lookup (Fybroc Rev0.4 tables) ----
-        # A Rev0.4 price table is keyed by several selection fields at once,
-        # stored as one price.PriceCondition row per field. A rule prices the
-        # config only if EVERY one of its conditions is satisfied by the resolved
-        # selections. Selection values are expanded with their pricing
-        # equivalence group (config/runtime_profiles/<family>_value_equivalences
-        # .json), so e.g. 'no coupling' matches the table's 'By_Others' row.
-        _equiv_map = _value_equivalence_map(family_upper)
-
-        def _norm(v) -> str:
-            return str(v or "").strip().lower().replace("_", " ")
-
-        def _equivalents(field_code: str, value) -> set[str]:
-            """Normalized value + every member of its equivalence group."""
-            out = {_norm(value)}
-            fm = _equiv_map.get(_EQUIV_FIELD_ALIAS.get(field_code, field_code), {})
-            nsel = _norm_equiv(value)
-            members = fm.get(nsel)
-            if not members:
-                for k, vs in fm.items():
-                    if k.startswith("prefix:") and nsel.startswith(k[len("prefix:"):]):
-                        members = vs
-                        break
-            for m in (members or ()):
-                out.add(_norm(str(m).rstrip("*")))
-            return out
-
-        def _derived_selection(field_code: str) -> str | None:
-            """Resolve a condition FieldCode to a value from the selections,
-            including derived fields the price tables use."""
-            sels = body.selections
-            fc = field_code.upper()
-            if fc == "SIZE":
-                return sels.get("ALT_SIZE") or sels.get("SIZE")
-            if fc in ("F_MOTORHPRPM",):
-                hp = sels.get("MOTOR_HP"); rpm = sels.get("MOTOR_RPM")
-                return f"{hp}-{rpm}" if hp and rpm else None
-            if fc in ("F_FRAME_SIZE",):
-                return sels.get("FRAME_SIZE")
-            if fc in ("F_COUPLING_OPTION",):
-                return sels.get("COUPLING_OPTION")
-            # default: same-named selection field
-            return sels.get(fc)
-
-        def _price_multi_condition(component_code: str, cond_fields: list[str]):
-            """Find a current PriceRule for this component+series whose EVERY
-            condition matches the resolved selections. Returns a hit
-            (amount, detail, kind) - see _record - or None if no rule matches.
-
-            The match is done entirely in SQL (no per-rule IN list, which would
-            overflow the 2100-parameter limit for large tables like TAILPIPE).
-            The resolved (field, normalized-value) pairs are passed as a JSON
-            array; a rule matches iff it has NO condition whose normalized value
-            is absent from that array. A priced row wins over a C/F row."""
-            sel_pairs = []
-            for fc in cond_fields:
-                v = _derived_selection(fc)
-                if v is None or str(v).strip() == "":
-                    # A required condition field has no selection value -> this
-                    # component cannot be priced for this config.
-                    return None
-                for ev in _equivalents(fc.upper(), v):
-                    sel_pairs.append({"f": fc.upper(), "v": ev})
-            sel_json = json.dumps(sel_pairs)
-            size_v = (body.selections.get("ALT_SIZE") or body.selections.get("SIZE") or "").upper()
-            row = cursor.execute("""
-                SELECT TOP 1 pr.Amount, pr.SourceOptionValue, pr.PricingStatus, pr.SourcePriceValue
-                FROM price.PriceRule pr
-                JOIN price.PriceBookVersion pbv ON pbv.PriceBookVersionId = pr.PriceBookVersionId AND pbv.IsCurrent = 1
-                WHERE pr.ComponentCode = ? AND pr.IsActive = 1
-                  AND (pr.SeriesCode = ? OR pr.SeriesCode LIKE ?)
-                  AND (pr.SourceSizeValue IS NULL OR UPPER(pr.SourceSizeValue) = ? OR UPPER(pr.SourceSizeValue) LIKE ?)
-                  AND NOT EXISTS (
-                      SELECT 1 FROM price.PriceCondition pc
-                      WHERE pc.PriceRuleId = pr.PriceRuleId
-                        AND NOT EXISTS (
-                            SELECT 1 FROM OPENJSON(?) WITH (f varchar(100) '$.f', v nvarchar(400) '$.v') s
-                            WHERE s.f = UPPER(pc.FieldCode)
-                              AND s.v = LOWER(REPLACE(LTRIM(RTRIM(pc.ComparisonValue)), '_', ' '))
-                        )
-                  )
-                ORDER BY CASE WHEN pr.PricingStatus = 'found' THEN 0 ELSE 1 END, pr.Priority
-            """, component_code, body.series, f"{body.series}%",
-                 size_v, f"{size_v}%", sel_json).fetchone()
-            return _hit(row)
 
         # Seal pricing. Rev0.4 '1500 Pricing' BJ:BP keys the seal price by size +
         # Seal Mfg + Seal Option + Seal Type + Seal Materials + Seal Elastomers
@@ -3421,10 +3460,16 @@ async def resolve_configured_product(family: str, body: ResolveRequest, request:
             ("VIBRATION_TESTING", "Vibration Testing", ("VIBRATION_TESTING",)),
             ("SOUND_LEVEL_TESTING", "Sound Level Testing", ("SOUND_LEVEL_TESTING",)),
             ("C_FACE_ADAPTOR", "C-Face Adaptor", ("C_FACE_ADAPTOR",)),
+            ("MOUNTING_PLATE", "Mounting Plate", ("MOUNTING_PLATE_OPTION",)),
             ("PUMP_ELASTOMERS", "Pump Elastomers", ("PUMP_ELASTOMERS",)),
             ("HYDROTEST_CERTIFICATE", "Hydrotest Certificate", ("HYDROTEST_CERTIFICATE",)),
             ("IMPELLER_BALANCE", "Impeller Balance", ("IMPELLER_BALANCE",)),
         ]
+
+        # Adders whose table on some series is keyed by several selections.
+        MULTI_KEYED_ADDERS = {
+            "SHAFT_MATERIAL": ["SIZE", "SETTING_GROUP", "SHAFT_MATERIAL", "SLEEVE"],
+        }
 
         def _price_component(component_code: str, selection_value: str,
                              field_code: str | None = None):
@@ -3467,7 +3512,19 @@ async def resolve_configured_product(family: str, body: ResolveRequest, request:
                 # so it is not part of this configuration's breakdown at all.
                 continue
             sel_val = body.selections[sel_field]
-            _record(label, sel_val, _price_component(comp_code, sel_val, field_code=sel_field))
+            # Some adders are keyed by more than one selection on a series'
+            # sheet (5500 shaft material: size + setting group + shaft + sleeve).
+            # The multi-condition lookup needs every key field, so it returns
+            # None on series whose table has the single-value shape.
+            multi_fields = MULTI_KEYED_ADDERS.get(comp_code)
+            hit = _price_multi_condition(comp_code, multi_fields) if multi_fields else None
+            if hit is None and multi_fields and all(_derived_selection(f) for f in multi_fields):
+                # Every key is selected but no row matches: not an allowed
+                # combination on this sheet -> C/F, never a single-value guess.
+                _record(label, sel_val, None)
+                continue
+            _record(label, sel_val, hit if hit is not None
+                    else _price_component(comp_code, sel_val, field_code=sel_field))
 
         # ---- Fybroc Rev0.4 multi-condition components ----
         # (component, label, driver field, [condition field sets to try]).
@@ -3489,7 +3546,9 @@ async def resolve_configured_product(family: str, body: ResolveRequest, request:
             ("BASEPLATE", "Baseplate", "BASEPLATE_OPTION", [["SIZE", "FRAME_SIZE", "BASEPLATE_OPTION"]]),
             ("FLUSH", "Flush", "FLUSH", [["SIZE", "FLUSH_MATERIAL", "FLUSH"]]),
             ("TAILPIPE", "Tailpipe", "TAILPIPE_LENGTH",
-             [["SIZE", "PUMP_MATERIAL", "WETTED_HARDWARE", "TAILPIPE_LENGTH"]]),
+             [["SIZE", "PUMP_MATERIAL", "TAILPIPE_WETTED_MATERIAL", "TAILPIPE_LENGTH"]]),
+            ("WETTED_HARDWARE", "Wetted Hardware", "WETTED_HARDWARE",
+             [["SIZE", "WETTED_HARDWARE", "SHAFT_WETTED_HARDWARE", "WETTED_HARDWARE_SELECTION"]]),
         ]
         # Rev0.4: every 'By_Others' Coupling / Baseplate row is 0 (verified by
         # scripts/audit_fybroc_pricing.py), so a by-others choice is a $0 line

@@ -146,6 +146,9 @@ def extract_block_candidates(
     series_header: str = "Series",
     max_rows: int | None = None,
     row_filter: dict[str, str] | None = None,
+    required_fields: list[str] | None = None,
+    field_aliases: dict[str, str] | None = None,
+    lookup_value_header: str | None = None,
 ) -> list[dict[str, Any]]:
     """Turn a block's data rows into PriceCandidate dicts.
 
@@ -153,6 +156,15 @@ def extract_block_candidates(
     per `condition_fields` header. `component_code` is the caller's mapping; the
     price comes from `price_header`. Rows with a blank/non-numeric non-C/F price
     are skipped. Amounts of 'C/F' become call_for_price with a NULL amount.
+
+    required_fields     : headers that must be non-blank for a row to be used
+                          (e.g. 5500 base rows that carry a Setting number).
+    field_aliases       : header -> runtime field code, when a header means a
+                          different field than its name (e.g. the 5500 tailpipe
+                          'Wetted Hardware' column holds a material).
+    lookup_value_header : build LOOKUP rows instead of prices: amount 0, status
+                          'found', and the value of this header as the option
+                          value (e.g. the 5500 setting group of a size + setting).
     """
     price_col = block.header_cols.get(price_header)
     if price_col is None:
@@ -182,8 +194,16 @@ def extract_block_candidates(
             _s(ws.cell(row=r, column=c).value) for _, c in cond_cols
         ):
             break
-        amount, status = _amount_status(price_raw)
+        if lookup_value_header:
+            amount, status = 0.0, "found"
+        else:
+            amount, status = _amount_status(price_raw)
         if status is None:
+            r += 1
+            continue
+        if required_fields and any(
+            not _s(ws.cell(row=r, column=block.header_cols[h]).value) for h in required_fields
+        ):
             r += 1
             continue
 
@@ -210,19 +230,26 @@ def extract_block_candidates(
                 "comparison_operator": "EQ", "comparison_value": size_raw,
             })
             seq += 1
+        aliases = field_aliases or {}
         for fname, fcol in cond_cols:
             cval = _s(ws.cell(row=r, column=fcol).value)
             conditions.append({
                 "sequence_no": seq,
-                "field_code": _canonical_field(fname),
+                "field_code": aliases.get(fname) or _canonical_field(fname),
                 "comparison_operator": "EQ",
                 "comparison_value": cval,
             })
             seq += 1
 
         # primary option (first condition field) drives the legacy transport columns
-        primary_field = _canonical_field(cond_cols[0][0]) if cond_cols else None
+        primary_field = ((aliases.get(cond_cols[0][0]) or _canonical_field(cond_cols[0][0]))
+                         if cond_cols else None)
         primary_value = _s(ws.cell(row=r, column=cond_cols[0][1]).value) if cond_cols else None
+        if lookup_value_header:
+            # Lookup row: the looked-up value travels as the option value.
+            primary_field = _canonical_field(lookup_value_header)
+            primary_value = _s(ws.cell(row=r, column=block.header_cols[lookup_value_header]).value)
+            price_raw = "0"
 
         out.append({
             "family_code": "FYBROC",

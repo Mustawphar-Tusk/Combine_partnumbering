@@ -435,6 +435,11 @@
       "equivalence_groups": [
         {"canonical_key": "INCLUDED", "values": ["Supplied_by_Fybroc", "Dynamic Balancing"]}
       ]
+    },
+    "TAILPIPE_WETTED_MATERIAL": {
+      "equivalence_groups": [
+        {"canonical_key": "HASTELLOY_C", "values": ["Hast-C", "Hastelloy C"]}
+      ]
     }
   }
 }

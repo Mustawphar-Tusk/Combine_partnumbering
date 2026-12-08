@@ -119,8 +119,10 @@ def compile_blocks(workbook, profile: dict, block_specs: list[dict]) -> list[dic
             raise SystemExit(
                 f"Block {spec['description_contains']!r} not found on {sheet!r}"
             )
-        # Guard against accidentally matching the same block twice.
-        key = (sheet, block.description or "")
+        # Guard against accidentally compiling the same block + key shape twice.
+        # One block may legitimately feed several specs with different keys
+        # (5500 base: by Length and by Setting).
+        key = (sheet, block.description or "", tuple(spec["condition_fields"]))
         if (key, spec["component_code"]) in seen_blocks:
             continue
         seen_blocks.add((key, spec["component_code"]))
@@ -132,6 +134,9 @@ def compile_blocks(workbook, profile: dict, block_specs: list[dict]) -> list[dic
             workbook_name=workbook_name,
             row_filter=spec.get("row_filter"),
             price_header=spec.get("price_header", "Price"),
+            required_fields=spec.get("required_fields"),
+            field_aliases=spec.get("field_aliases"),
+            lookup_value_header=spec.get("lookup_value_header"),
         )
         print(f"  {sheet} :: {block.description!r} -> {spec['component_code']}: "
               f"{len(rows)} candidates")

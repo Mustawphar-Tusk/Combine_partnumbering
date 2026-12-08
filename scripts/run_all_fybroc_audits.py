@@ -27,6 +27,12 @@ Audits:
                                     (The former audit_fybroc_motor_cpq.py was
                                     retired: engineering removed the CPQ
                                     Conversion column from '1500 Motors'.)
+  9. audit_fybroc_5500_pricing.py - DB + API. Every Rev0.4 '5500 Pricing' and
+                                    '5500 Motors' row (base by size + setting /
+                                    length, setting groups, shaft x sleeve,
+                                    tailpipe, coupling, flush, testing, flange,
+                                    mounting plate, wetted hardware) is published
+                                    as the sheet states and the resolve API shows it.
 
 The API-dependent audits need the FastAPI server on 127.0.0.1:8080. This runner
 detects whether it is already up; if not, it starts a temporary local instance
@@ -61,7 +67,7 @@ DB_ONLY_AUDITS = ["audit_selections_vs_db.py"]
 API_AUDITS = ["audit_feasible_constraints.py", "audit_motor_constraints.py",
               "audit_identifier_parity.py", "audit_bom_engine.py",
               "audit_quote_engine.py", "audit_free_config.py",
-              "audit_fybroc_pricing.py"]
+              "audit_fybroc_pricing.py", "audit_fybroc_5500_pricing.py"]
 
 
 def is_api_up() -> bool:

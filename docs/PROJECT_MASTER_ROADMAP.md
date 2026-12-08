@@ -1069,7 +1069,7 @@ P190	closeout	PENDING
 # 12. Current Project Checkpoint
 
 MASTER ROADMAP
-Version:            1.35
+Version:            1.36
 
 Current Phase:      D — Dean Completion
 Current Milestone:  D110 PN DROP Additional Options + Testing/Documentation
@@ -1097,6 +1097,17 @@ Status:             D100 + D110 + D120 + D130 + D140 + D145 + D155 complete
                     (2026-08-26). F180 signoff remains prepared, awaiting
                     engineering signature (parallel; Dean is net-new work that
                     does not modify frozen Fybroc data).
+
+CHANGE (v1.36): FYBROC 5500 pricing per engineering pricing guidance (Fybroc
+maintenance, owner instruction). Rev0.4 '5500 Pricing' / '5500 Motors' /
+'Setting Groups': base price = size + setting (or custom length) + material;
+setting-group lookups; shaft x sleeve x setting group (Sleeve N:Q + Shaft X ==
+col Z, verified); tailpipe keyed by wetted MATERIAL; wetted hardware and
+mounting plate lines; STD zeros; C/F and n/a/'-' per sheet. New version
+FYBROC-REV04-MERGE-20260826-V4 (id 11, 75023 rules; V3 kept). New audit
+audit_fybroc_5500_pricing 78153/0 added to the gate; gate 9/9 ALL CORRECTIONS
+INTACT; isolation counts unchanged. See
+docs/evidence/REV04_PRICING/REV04_5500_PRICING_GUIDANCE_EXIT.md.
 
 CHANGE (v1.35): FYBROC 1500 pricing correction per engineering pricing guidance
 (Fybroc maintenance, not a milestone advance; explicit owner instruction to
