@@ -1,4 +1,26 @@
-﻿from datetime import date
+﻿"""Publish the compiled Fybroc base-pump pricing into PumpConfiguratorDB.
+
+Purpose: publish the compiled base-pump pricing compilation as a new price book
+version, with its price rules and conditions, through the pricing publisher.
+
+Source / inputs: JSON compilation exports/fybroc_base_pump_pricing.json
+(override with --input, relative to the repository root); required
+--version-code (the new price book version code) and --effective-from
+(YYYY-MM-DD). Processed by src.pricing_engine.publisher.publish_compiled_pricing.
+
+Outputs / side effects: WRITES THE DATABASE. Stages the candidates in
+stg.PricingExtract (one load batch), then runs price.usp_PublishPricingFromStaging
+to create the price book version and its price.PriceRule / price condition rows.
+Prints the load batch, price book, version, family, currency and rule counts.
+The script adds the repository root to sys.path itself.
+
+Run:
+    uv run python scripts/publish_fybroc_base_pump_pricing.py --version-code <CODE> --effective-from YYYY-MM-DD [--input PATH]
+
+Exit code: 0 on success; non-zero if an argument is missing or invalid or the
+publication raises an error.
+"""
+from datetime import date
 from pathlib import Path
 import argparse
 import sys
@@ -45,23 +67,23 @@ def main() -> None:
         ),
     )
 
-    args = parser.parse_args()
+    cli_arguments = parser.parse_args()
 
     compilation_path = (
         ROOT
-        / args.input
+        / cli_arguments.input
     )
 
     effective_from = (
         date.fromisoformat(
-            args.effective_from
+            cli_arguments.effective_from
         )
     )
 
     result = publish_compiled_pricing(
         compilation_path,
         version_code=(
-            args.version_code
+            cli_arguments.version_code
         ),
         effective_from=(
             effective_from

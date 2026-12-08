@@ -56,10 +56,19 @@ SAFETY RULES (per roadmap governance)
   disturb) a user's already-open Excel.
 - No VBA macros are executed - pure formula recalculation only.
 
-Inputs:
-  workbooks/Fybroc/Nomenclature_V6.xlsm (authoritative - copied, never modified)
-Outputs:
-  docs/evidence/F160/FYBROC_EXCEL_ORACLE_RESULTS.{json,txt}
+Source / inputs:
+  workbooks/Fybroc/Nomenclature_V6.xlsm, sheet "Smart Number" (authoritative -
+  copied to a temp dir, never modified); requires Windows, Microsoft Excel and
+  pywin32. Also reads `git rev-parse HEAD` / `git status --porcelain`.
+Outputs / side effects:
+  docs/evidence/F160/FYBROC_EXCEL_ORACLE_RESULTS.{json,txt} (or --evidence-dir);
+  starts and quits a dedicated Excel instance; the temp copy is deleted. No
+  database or API access.
+Run: uv run python scripts/fybroc_excel_oracle.py
+     [--repo-root PATH] [--evidence-dir PATH]
+Exit code: 0 iff every case computed in Excel (no errored case); 1 otherwise.
+Also imported by fybroc_oracle_compare.py (run_oracle, DEFAULT_MATRIX), so its
+module-level names are kept stable.
 """
 from __future__ import annotations
 import argparse, json, shutil, subprocess, tempfile, time
@@ -96,33 +105,33 @@ SEG_COLS = {
 
 def git_info(repo_root):
     try:
-        c = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo_root,
+        head_commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo_root,
                            capture_output=True, text=True, check=True).stdout.strip()
-        s = subprocess.run(["git", "status", "--porcelain"], cwd=repo_root,
+        porcelain_status = subprocess.run(["git", "status", "--porcelain"], cwd=repo_root,
                            capture_output=True, text=True, check=True).stdout
-        return c, (s.strip() == "")
+        return head_commit, (porcelain_status.strip() == "")
     except Exception:
         return "unknown", False
 
 
-def _cell_text(v) -> str:
+def _cell_text(cell_value) -> str:
     """Normalize a COM cell value to text; '#ERROR' for error sentinels."""
-    if v is None:
+    if cell_value is None:
         return ""
-    if isinstance(v, int) and v in EXCEL_ERROR_SENTINELS:
+    if isinstance(cell_value, int) and cell_value in EXCEL_ERROR_SENTINELS:
         return "#ERROR"
-    if isinstance(v, float):
-        if int(v) in EXCEL_ERROR_SENTINELS:
+    if isinstance(cell_value, float):
+        if int(cell_value) in EXCEL_ERROR_SENTINELS:
             return "#ERROR"
-        if v.is_integer():
-            return str(int(v))
-    return str(v)
+        if cell_value.is_integer():
+            return str(int(cell_value))
+    return str(cell_value)
 
 
 def _leading_prefix(series_code, size_code, material_code, trim_code) -> str:
     """F + series + size + material + trim; 'ERROR' if any segment didn't compute."""
     parts = [series_code, size_code, material_code, trim_code]
-    if any(p in ("", "#ERROR") for p in parts):
+    if any(part in ("", "#ERROR") for part in parts):
         return "ERROR"
     return "F" + "".join(parts)
 
@@ -147,45 +156,45 @@ def run_oracle(repo_root: Path, matrix) -> list[dict]:
     pythoncom.CoInitialize()
     source = repo_root / WORKBOOK_REL
     temp_dir = Path(tempfile.mkdtemp(prefix="fybroc_oracle_"))
-    temp_wb = temp_dir / source.name
-    shutil.copy2(source, temp_wb)
+    temp_workbook_path = temp_dir / source.name
+    shutil.copy2(source, temp_workbook_path)
 
     results = []
-    xl = None; wb = None
+    excel_app = None; workbook = None
     try:
         # DispatchEx => dedicated instance; never attach to a user's open Excel.
-        xl = win32com.client.DispatchEx("Excel.Application")
-        xl.Visible = False; xl.DisplayAlerts = False
-        xl.EnableEvents = False; xl.ScreenUpdating = False
-        wb = xl.Workbooks.Open(str(temp_wb), UpdateLinks=0, ReadOnly=False)
-        ws = wb.Sheets(SHEET)
+        excel_app = win32com.client.DispatchEx("Excel.Application")
+        excel_app.Visible = False; excel_app.DisplayAlerts = False
+        excel_app.EnableEvents = False; excel_app.ScreenUpdating = False
+        workbook = excel_app.Workbooks.Open(str(temp_workbook_path), UpdateLinks=0, ReadOnly=False)
+        worksheet = workbook.Sheets(SHEET)
 
         for series, flange, size, material, trim in matrix:
             orientation = "vertical" if series in VERTICAL_SERIES else "horizontal"
-            g = GEOMETRY[orientation]
-            s_row, f_row, seg_row = g["series_row"], g["flange_row"], g["seg_row"]
-            pn_r, pn_c = g["pn_cell"]
+            geometry = GEOMETRY[orientation]
+            series_row, flange_row, seg_row = geometry["series_row"], geometry["flange_row"], geometry["seg_row"]
+            pn_cell_row, pn_cell_column = geometry["pn_cell"]
 
             # Write SERIES with the type the Attributes table stores.
             if series in SERIES_STORED_AS_INT:
-                ws.Cells(s_row, 6).NumberFormat = "General"
-                ws.Cells(s_row, 6).Value = int(series)
+                worksheet.Cells(series_row, 6).NumberFormat = "General"
+                worksheet.Cells(series_row, 6).Value = int(series)
             else:
-                ws.Cells(s_row, 6).NumberFormat = "@"
-                ws.Cells(s_row, 6).Value = series
-            ws.Cells(f_row, 6).Value = flange
+                worksheet.Cells(series_row, 6).NumberFormat = "@"
+                worksheet.Cells(series_row, 6).Value = series
+            worksheet.Cells(flange_row, 6).Value = flange
             # SIZE and TRIM must be text so the XLOOKUPs match.
-            ws.Cells(s_row, 7).NumberFormat = "@"; ws.Cells(s_row, 7).Value = size
-            ws.Cells(s_row, 8).Value = material
-            ws.Cells(s_row, 9).NumberFormat = "@"; ws.Cells(s_row, 9).Value = trim
+            worksheet.Cells(series_row, 7).NumberFormat = "@"; worksheet.Cells(series_row, 7).Value = size
+            worksheet.Cells(series_row, 8).Value = material
+            worksheet.Cells(series_row, 9).NumberFormat = "@"; worksheet.Cells(series_row, 9).Value = trim
 
-            xl.CalculateFull()
+            excel_app.CalculateFull()
             time.sleep(0.6)
 
-            seg = {name: _cell_text(ws.Cells(seg_row, col).Value)
+            segment_codes = {name: _cell_text(worksheet.Cells(seg_row, col).Value)
                    for name, col in SEG_COLS.items()}
-            compact_pn = _cell_text(ws.Cells(pn_r, pn_c).Value)
-            leading = _leading_prefix(seg["series"], seg["size"], seg["material"], seg["trim"])
+            compact_pn = _cell_text(worksheet.Cells(pn_cell_row, pn_cell_column).Value)
+            leading = _leading_prefix(segment_codes["series"], segment_codes["size"], segment_codes["material"], segment_codes["trim"])
 
             results.append({
                 "series": series, "flange": flange, "size": size,
@@ -193,14 +202,14 @@ def run_oracle(repo_root: Path, matrix) -> list[dict]:
                 "orientation": orientation,
                 "excel_compact_pn": compact_pn,
                 "excel_leading": leading,
-                "excel_segments": seg,
+                "excel_segments": segment_codes,
                 "computed": leading != "ERROR",
             })
-    except Exception as e:
-        results.append({"error": str(e)})
+    except Exception as error:
+        results.append({"error": str(error)})
     finally:
-        if wb: wb.Close(SaveChanges=False)
-        if xl: xl.Quit()
+        if workbook: workbook.Close(SaveChanges=False)
+        if excel_app: excel_app.Quit()
         shutil.rmtree(temp_dir, ignore_errors=True)
         pythoncom.CoUninitialize()
 
@@ -210,8 +219,8 @@ def run_oracle(repo_root: Path, matrix) -> list[dict]:
 def build_model(repo_root, matrix):
     commit, clean = git_info(repo_root)
     results = run_oracle(repo_root, matrix)
-    computed = sum(1 for r in results if r.get("computed"))
-    errored = sum(1 for r in results if not r.get("computed"))
+    computed = sum(1 for case_result in results if case_result.get("computed"))
+    errored = sum(1 for case_result in results if not case_result.get("computed"))
     return {
         "step": STEP, "roadmap_version": ROADMAP_VERSION, "milestone": MILESTONE,
         "generated_utc": datetime.now(timezone.utc).isoformat(),
@@ -226,43 +235,43 @@ def build_model(repo_root, matrix):
     }
 
 
-def _banner(t):
-    return f"{'='*100}\r\n{t}\r\n{'='*100}\r\n\r\n"
+def _banner(title):
+    return f"{'='*100}\r\n{title}\r\n{'='*100}\r\n\r\n"
 
 
-def write_outputs(ev, result):
-    (ev / "FYBROC_EXCEL_ORACLE_RESULTS.json").write_text(
+def write_outputs(evidence_dir, result):
+    (evidence_dir / "FYBROC_EXCEL_ORACLE_RESULTS.json").write_text(
         json.dumps({"artifact": "FYBROC_EXCEL_ORACLE_RESULTS", **result},
                    indent=2, ensure_ascii=False, default=str), encoding="utf-8")
 
-    out = [_banner("F160.1 - FYBROC EXCEL ORACLE RESULTS")]
-    out.append(f"Git commit : {result['git_commit']}\r\n")
-    out.append(f"Source     : {result['source_workbook']}\r\n")
-    out.append(f"Compares   : {result['compares']}\r\n")
-    out.append(f"Safety     : {result['safety']}\r\n")
-    out.append(f"Tests      : {result['test_count']}   Computed: {result['computed']}   Errored: {result['errored']}\r\n\r\n")
-    for r in result["results"]:
-        if "error" in r:
-            out.append(f"  HARNESS ERROR: {r['error']}\r\n\r\n"); continue
-        status = "OK " if r["computed"] else "ERR"
-        out.append(f"  [{status}] {r['series']}/{r['flange']}/{r['size']}/{r['material']}/{r['trim']} ({r['orientation']})\r\n")
-        out.append(f"     Excel leading : {r['excel_leading']}\r\n")
-        out.append(f"     Excel compact : {r['excel_compact_pn']}\r\n")
-        out.append(f"     Segments      : {r['excel_segments']}\r\n\r\n")
-    (ev / "FYBROC_EXCEL_ORACLE_RESULTS.txt").write_text("".join(out), encoding="utf-8")
+    output_lines = [_banner("F160.1 - FYBROC EXCEL ORACLE RESULTS")]
+    output_lines.append(f"Git commit : {result['git_commit']}\r\n")
+    output_lines.append(f"Source     : {result['source_workbook']}\r\n")
+    output_lines.append(f"Compares   : {result['compares']}\r\n")
+    output_lines.append(f"Safety     : {result['safety']}\r\n")
+    output_lines.append(f"Tests      : {result['test_count']}   Computed: {result['computed']}   Errored: {result['errored']}\r\n\r\n")
+    for case_result in result["results"]:
+        if "error" in case_result:
+            output_lines.append(f"  HARNESS ERROR: {case_result['error']}\r\n\r\n"); continue
+        status = "OK " if case_result["computed"] else "ERR"
+        output_lines.append(f"  [{status}] {case_result['series']}/{case_result['flange']}/{case_result['size']}/{case_result['material']}/{case_result['trim']} ({case_result['orientation']})\r\n")
+        output_lines.append(f"     Excel leading : {case_result['excel_leading']}\r\n")
+        output_lines.append(f"     Excel compact : {case_result['excel_compact_pn']}\r\n")
+        output_lines.append(f"     Segments      : {case_result['excel_segments']}\r\n\r\n")
+    (evidence_dir / "FYBROC_EXCEL_ORACLE_RESULTS.txt").write_text("".join(output_lines), encoding="utf-8")
 
 
 def main():
-    p = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser()
     root = Path(__file__).resolve().parent.parent
-    p.add_argument("--repo-root", type=Path, default=root)
-    p.add_argument("--evidence-dir", type=Path, default=None)
-    a = p.parse_args()
-    repo_root = a.repo_root.resolve()
-    ev = (a.evidence_dir or (repo_root / "docs" / "evidence" / "F160")).resolve()
-    ev.mkdir(parents=True, exist_ok=True)
+    parser.add_argument("--repo-root", type=Path, default=root)
+    parser.add_argument("--evidence-dir", type=Path, default=None)
+    args = parser.parse_args()
+    repo_root = args.repo_root.resolve()
+    evidence_dir = (args.evidence_dir or (repo_root / "docs" / "evidence" / "F160")).resolve()
+    evidence_dir.mkdir(parents=True, exist_ok=True)
     result = build_model(repo_root, DEFAULT_MATRIX)
-    write_outputs(ev, result)
+    write_outputs(evidence_dir, result)
     print(json.dumps({
         "step": STEP, "tests": result["test_count"],
         "computed": result["computed"], "errored": result["errored"],

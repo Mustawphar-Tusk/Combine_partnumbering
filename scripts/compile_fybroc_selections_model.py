@@ -20,16 +20,26 @@ valid *values* within each field).
 
 No workbook is opened in write mode. Nothing is written back.
 
-Inputs:
-  workbooks/Fybroc/Fybroc Configuration Rev0.4.xlsx  (read-only)
+Purpose: compile the Selections sheet into the per-question, per-answer,
+per-series validity model and write it as evidence files.
+
+Source / inputs:
+  workbooks/Fybroc/Fybroc Configuration Rev0.4.xlsx, sheet "Selections",
+  rows 2-678, columns D-M (series), read-only; plus `git rev-parse HEAD` and
+  `git status --porcelain` for provenance.
   (Rev0.4 SUPERSEDES Rev0.3 — 2026-08-26. The Selections X/STD grid over the
    enforced range (rows 2-678, 10 series) is byte-identical between Rev0.3 and
    Rev0.4; Rev0.4 adds a pricing helper block below row 678 that this compiler's
    DATA_END_ROW=678 bound does not read. Verified in
    docs/evidence/REV04_CONSTRAINTS/REV04_vs_REV03_CONSTRAINT_DIFF.md.)
 
-Outputs:
-  docs/evidence/F120/FYBROC_SELECTIONS_MODEL.{json,txt}
+Outputs / side effects:
+  docs/evidence/F120/FYBROC_SELECTIONS_MODEL.{json,txt} (or --evidence-dir);
+  prints a JSON summary. No database access.
+
+Run: uv run python scripts/compile_fybroc_selections_model.py
+     [--repo-root PATH] [--evidence-dir PATH]
+Exit code: 0 on success (this is a compiler, not an audit).
 """
 
 from __future__ import annotations
@@ -43,11 +53,11 @@ from typing import Any
 
 try:
     import openpyxl
-except ImportError as exc:  # pragma: no cover
+except ImportError as import_error:  # pragma: no cover
     raise SystemExit(
         "openpyxl is required (it's already a pinned project dependency - "
         "run this with the project's own .venv interpreter)."
-    ) from exc
+    ) from import_error
 
 STEP = "F120.2"
 ROADMAP_VERSION = "1.0"
@@ -77,18 +87,18 @@ def git_info(repo_root: Path) -> tuple[str, bool]:
         return "unknown", False
 
 
-def compile_selections(ws) -> dict[str, Any]:
+def compile_selections(worksheet) -> dict[str, Any]:
     series_codes = {}
-    for c in range(SERIES_COLS_START, SERIES_COLS_END + 1):
-        v = ws.cell(row=HEADER_ROW, column=c).value
-        if v is not None:
-            series_codes[c] = str(v).strip()
+    for column_index in range(SERIES_COLS_START, SERIES_COLS_END + 1):
+        cell_value = worksheet.cell(row=HEADER_ROW, column=column_index).value
+        if cell_value is not None:
+            series_codes[column_index] = str(cell_value).strip()
 
     rows = []
     questions_seen: dict[str, int] = {}
     for row in range(DATA_START_ROW, DATA_END_ROW + 1):
-        question = ws.cell(row=row, column=2).value
-        answer = ws.cell(row=row, column=3).value
+        question = worksheet.cell(row=row, column=2).value
+        answer = worksheet.cell(row=row, column=3).value
         if question is None or answer is None:
             continue
         question = str(question).strip()
@@ -96,8 +106,8 @@ def compile_selections(ws) -> dict[str, Any]:
         questions_seen[question] = questions_seen.get(question, 0) + 1
 
         valid_series = [
-            series_codes[c] for c in range(SERIES_COLS_START, SERIES_COLS_END + 1)
-            if ws.cell(row=row, column=c).value == "X"
+            series_codes[column_index] for column_index in range(SERIES_COLS_START, SERIES_COLS_END + 1)
+            if worksheet.cell(row=row, column=column_index).value == "X"
         ]
         rows.append({
             "question": question,
@@ -117,9 +127,9 @@ def compile_selections(ws) -> dict[str, Any]:
 
 def build_model(repo_root: Path) -> dict[str, Any]:
     commit, clean = git_info(repo_root)
-    wb = openpyxl.load_workbook(str(repo_root / WORKBOOK_REL), read_only=True, data_only=True)
-    selections = compile_selections(wb["Selections"])
-    wb.close()
+    workbook = openpyxl.load_workbook(str(repo_root / WORKBOOK_REL), read_only=True, data_only=True)
+    selections = compile_selections(workbook["Selections"])
+    workbook.close()
 
     return {
         "step": STEP, "roadmap_version": ROADMAP_VERSION, "milestone": MILESTONE,
@@ -140,26 +150,26 @@ def write_outputs(evidence_dir: Path, result: dict[str, Any]) -> None:
         json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8"
     )
 
-    sel = result["selections"]
+    selections_model = result["selections"]
     lines = [_banner("F120.2 - FYBROC SELECTIONS MODEL (per-question, per-answer, per-series validity)")]
     lines.append(
         f"Git commit  : {result['git_commit']}\r\nGit clean   : {result['git_working_tree_clean']}\r\n\r\n"
-        f"Series columns : {', '.join(sel['series_columns'])}\r\n"
-        f"Questions      : {sel['question_count']}\r\n"
-        f"Answer rows    : {sel['answer_row_count']}\r\n\r\n"
+        f"Series columns : {', '.join(selections_model['series_columns'])}\r\n"
+        f"Questions      : {selections_model['question_count']}\r\n"
+        f"Answer rows    : {selections_model['answer_row_count']}\r\n\r\n"
     )
 
     # Group rows by question for a readable report.
     by_question: dict[str, list[dict[str, Any]]] = {}
-    for r in sel["rows"]:
-        by_question.setdefault(r["question"], []).append(r)
+    for answer_row in selections_model["rows"]:
+        by_question.setdefault(answer_row["question"], []).append(answer_row)
 
-    for question in sel["questions"]:
-        rows_for_q = by_question.get(question, [])
-        lines.append(_banner(f"QUESTION: {question}  ({len(rows_for_q)} answers)"))
-        for r in rows_for_q:
-            series_str = ", ".join(r["valid_series"]) if r["valid_series"] else "(none)"
-            lines.append(f"  {r['answer']!r:<40} valid for: {series_str}\r\n")
+    for question in selections_model["questions"]:
+        answer_rows_for_question = by_question.get(question, [])
+        lines.append(_banner(f"QUESTION: {question}  ({len(answer_rows_for_question)} answers)"))
+        for answer_row in answer_rows_for_question:
+            series_str = ", ".join(answer_row["valid_series"]) if answer_row["valid_series"] else "(none)"
+            lines.append(f"  {answer_row['answer']!r:<40} valid for: {series_str}\r\n")
         lines.append("\r\n")
 
     (evidence_dir / "FYBROC_SELECTIONS_MODEL.txt").write_text("".join(lines), encoding="utf-8")

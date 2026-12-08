@@ -1,3 +1,19 @@
+"""Compile identifier metadata (models, identifier formats, segments) from workbook discovery output.
+
+Purpose: turn the discovered workbook structure plus the identifier profiles into
+identifier-metadata candidates, and fail if any issue has severity "Error".
+
+Source / inputs: exports/workbook_discovery.json and the profiles in
+config/identifier_profiles/.
+
+Outputs / side effects: writes exports/identifier_metadata_candidates.json and
+the CSV files that save_csv() writes into exports/. No database access.
+
+Run: `uv run python scripts/compile_identifier_metadata.py`
+
+Exit code: 0 on success; non-zero (SystemExit with a message) when the report
+contains one or more Error issues.
+"""
 from __future__ import annotations
 
 import sys

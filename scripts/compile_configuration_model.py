@@ -1,3 +1,15 @@
+"""Purpose: Compile the workbook-discovery output into candidate configuration-model sections and fields.
+Source / inputs: exports/workbook_discovery.json (from scripts.discover_workbooks)
+and the compiler profiles in config/compiler_profiles/, processed by
+src.compiler.configuration_model.compile_configuration_model.
+Outputs / side effects: writes exports/configuration_model_candidates.json plus
+exports/configuration_sections_candidates.csv, configuration_fields_candidates.csv
+and configuration_model_issues.csv. No database access. Prints section, field
+and issue counts.
+Run: uv run python scripts/compile_configuration_model.py
+Exit code: 0 if no issue has severity "Error"; non-zero (SystemExit with a
+message) if the discovery file is missing or any Error issue was recorded.
+"""
 from __future__ import annotations
 
 import sys

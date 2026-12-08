@@ -6,17 +6,28 @@ Source: docs/evidence/F120/FYBROC_MOTOR_CONSTRAINT_MODEL.json
 
 Idempotent: ensures tables exist (sql/19_...) and reloads for the active
 publication + FYBROC family.
+
+Purpose: publish the compiled Combine Variables model (key/value tables and
+attribute value domains) to SQL so the runtime can read it.
+Source / inputs: docs/evidence/F120/FYBROC_MOTOR_CONSTRAINT_MODEL.json,
+sql/19_Create_Combine_Variables.sql, cfg.MetadataPublication (Status='Active'),
+cfg.PumpFamily (FamilyCode='FYBROC').
+Outputs / side effects: runs the DDL batches, DELETEs then INSERTs rows in
+cfg.CombineVariable and cfg.CombineValueDomain for the active publication and
+FYBROC; prints per-table row counts. WRITES TO THE DATABASE.
+Run: uv run python scripts/load_combine_variables_to_sql.py
+Exit code: 0 on success; an unhandled exception gives non-zero. Not an audit.
 """
 import json
 from pathlib import Path
 
 import pyodbc
 
-ROOT = Path(__file__).resolve().parents[1]
-MODEL = ROOT / "docs" / "evidence" / "F120" / "FYBROC_MOTOR_CONSTRAINT_MODEL.json"
-DDL = ROOT / "sql" / "19_Create_Combine_Variables.sql"
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+MODEL_PATH = PROJECT_ROOT / "docs" / "evidence" / "F120" / "FYBROC_MOTOR_CONSTRAINT_MODEL.json"
+DDL_PATH = PROJECT_ROOT / "sql" / "19_Create_Combine_Variables.sql"
 
-conn_str = (
+CONNECTION_STRING = (
     "DRIVER={ODBC Driver 18 for SQL Server};"
     "SERVER=localhost;DATABASE=PumpConfiguratorDB;"
     "Trusted_Connection=yes;Encrypt=yes;TrustServerCertificate=yes;"
@@ -24,85 +35,85 @@ conn_str = (
 
 
 def main():
-    d = json.loads(MODEL.read_text(encoding="utf-8"))
-    kv_tables = d.get("combine_variable_tables", [])
-    domain_tables = d.get("combine_value_domain_tables", [])
+    model = json.loads(MODEL_PATH.read_text(encoding="utf-8"))
+    kv_tables = model.get("combine_variable_tables", [])
+    domain_tables = model.get("combine_value_domain_tables", [])
 
-    conn = pyodbc.connect(conn_str, autocommit=True)
-    cur = conn.cursor()
+    connection = pyodbc.connect(CONNECTION_STRING, autocommit=True)
+    cursor = connection.cursor()
 
-    for batch in DDL.read_text(encoding="utf-8").split("\nGO"):
+    for batch in DDL_PATH.read_text(encoding="utf-8").split("\nGO"):
         if batch.strip():
-            cur.execute(batch)
+            cursor.execute(batch)
 
-    pub_id = cur.execute(
+    publication_id = cursor.execute(
         "SELECT MetadataPublicationId FROM cfg.MetadataPublication WHERE Status='Active'"
     ).fetchone()[0]
-    family_id = cur.execute(
+    family_id = cursor.execute(
         "SELECT PumpFamilyId FROM cfg.PumpFamily WHERE FamilyCode='FYBROC'"
     ).fetchone()[0]
 
-    cur.execute("DELETE FROM cfg.CombineVariable WHERE MetadataPublicationId=? AND PumpFamilyId=?", pub_id, family_id)
-    cur.execute("DELETE FROM cfg.CombineValueDomain WHERE MetadataPublicationId=? AND PumpFamilyId=?", pub_id, family_id)
+    cursor.execute("DELETE FROM cfg.CombineVariable WHERE MetadataPublicationId=? AND PumpFamilyId=?", publication_id, family_id)
+    cursor.execute("DELETE FROM cfg.CombineValueDomain WHERE MetadataPublicationId=? AND PumpFamilyId=?", publication_id, family_id)
 
     # (a) key -> value tables: one row per (key, value-field)
     kv_rows = []
-    for t in kv_tables:
-        name = t["table"]
-        key_field = t["key_field"]
-        value_fields = t["value_fields"]
-        for r in t["rows"]:
-            key_val = r.get("key")
-            for vf in value_fields:
-                kv_rows.append((pub_id, family_id, name, str(key_field), str(key_val),
-                                str(vf), None if r.get(vf) is None else str(r.get(vf))))
+    for table_model in kv_tables:
+        table_name = table_model["table"]
+        key_field = table_model["key_field"]
+        value_fields = table_model["value_fields"]
+        for row in table_model["rows"]:
+            key_value = row.get("key")
+            for value_field in value_fields:
+                kv_rows.append((publication_id, family_id, table_name, str(key_field), str(key_value),
+                                str(value_field), None if row.get(value_field) is None else str(row.get(value_field))))
 
     # (b) value domains: one row per (attribute, value) with sort order
-    dom_rows = []
-    for t in domain_tables:
-        name = t["table"]
-        for dom in t["domains"]:
-            attr = dom["attribute"]
-            for i, val in enumerate(dom["values"]):
-                dom_rows.append((pub_id, family_id, name, str(attr), str(val), i))
+    domain_rows = []
+    for table_model in domain_tables:
+        table_name = table_model["table"]
+        for domain in table_model["domains"]:
+            attribute_name = domain["attribute"]
+            for i, value in enumerate(domain["values"]):
+                domain_rows.append((publication_id, family_id, table_name, str(attribute_name), str(value), i))
 
-    conn.autocommit = False
+    connection.autocommit = False
     if kv_rows:
-        cur.executemany(
+        cursor.executemany(
             "INSERT INTO cfg.CombineVariable "
             "(MetadataPublicationId, PumpFamilyId, TableName, KeyField, KeyValue, ValueField, ValueValue) "
             "VALUES (?,?,?,?,?,?,?)",
             kv_rows,
         )
-    if dom_rows:
-        cur.executemany(
+    if domain_rows:
+        cursor.executemany(
             "INSERT INTO cfg.CombineValueDomain "
             "(MetadataPublicationId, PumpFamilyId, TableName, AttributeName, AttributeValue, SortOrder) "
             "VALUES (?,?,?,?,?,?)",
-            dom_rows,
+            domain_rows,
         )
-    conn.commit()
+    connection.commit()
 
-    kv_total = cur.execute(
+    kv_total = cursor.execute(
         "SELECT COUNT(*) FROM cfg.CombineVariable WHERE MetadataPublicationId=? AND PumpFamilyId=?",
-        pub_id, family_id).fetchone()[0]
-    dom_total = cur.execute(
+        publication_id, family_id).fetchone()[0]
+    dom_total = cursor.execute(
         "SELECT COUNT(*) FROM cfg.CombineValueDomain WHERE MetadataPublicationId=? AND PumpFamilyId=?",
-        pub_id, family_id).fetchone()[0]
+        publication_id, family_id).fetchone()[0]
     print(f"cfg.CombineVariable rows: {kv_total}")
-    for r in cur.execute(
+    for row in cursor.execute(
         "SELECT TableName, COUNT(*) FROM cfg.CombineVariable "
         "WHERE MetadataPublicationId=? AND PumpFamilyId=? GROUP BY TableName ORDER BY TableName",
-        pub_id, family_id).fetchall():
-        print(f"  {r[0]}: {r[1]}")
+        publication_id, family_id).fetchall():
+        print(f"  {row[0]}: {row[1]}")
     print(f"\ncfg.CombineValueDomain rows: {dom_total}")
-    for r in cur.execute(
+    for row in cursor.execute(
         "SELECT AttributeName, COUNT(*) FROM cfg.CombineValueDomain "
         "WHERE MetadataPublicationId=? AND PumpFamilyId=? GROUP BY AttributeName ORDER BY AttributeName",
-        pub_id, family_id).fetchall():
-        print(f"  {r[0]}: {r[1]}")
+        publication_id, family_id).fetchall():
+        print(f"  {row[0]}: {row[1]}")
 
-    conn.close()
+    connection.close()
 
 
 if __name__ == "__main__":

@@ -1,4 +1,14 @@
-"""Milestone audit — Dean Codependencies (PCL v0.1 'Codependencies' sheet).
+"""Purpose: Milestone audit of the Dean codependencies (PCL v0.1 'Codependencies' sheet): the enforced
+rows are in cfg.FeasibleConstraint, seal rows are held out exactly, and enforcement is fail-closed
+with no dead ends.
+Source / inputs: workbooks/Dean/PumpConfiguration_Logic_0.1.xlsm (via
+d110_load_dean_config_v01.WB_PATH and .read_codependencies); SQL Server PumpConfiguratorDB tables
+cfg.PumpFamily, cfg.FeasibleConstraint and cfg.ConstraintFieldMap; the live DEAN API
+(/configurations/resolve-state).
+Outputs / side effects: read-only (prints [PASS]/[FAIL] lines and a RESULT line).
+Run: (API on 127.0.0.1:8080 for the live checks) uv run python scripts/audit_dean_codependencies.py
+Exit code: 0 iff every check passes (a skipped live check, when the API is not reachable, prints
+[WARN] and does not fail).
 
 Verifies that the authoritative Dean codependencies (workbooks/Dean/
 PumpConfiguration_Logic_0.1.xlsm, sheet 'Codependencies', B1:BA171) are
@@ -26,9 +36,6 @@ Exit-gate criteria (exits non-zero on any failure):
      leg never leaves a governed-but-disallowed value in the target field.
   7. LIVE no-dead-end: a full STD-seeded Dean config never drives a field to
      zero options.
-
-Run (API must be up on 127.0.0.1:8080 for the live checks):
-    $env:PYTHONPATH="."; .\\.venv\\Scripts\\python.exe scripts\\audit_dean_codependencies.py
 """
 from __future__ import annotations
 
@@ -42,10 +49,10 @@ from collections import Counter
 import pyodbc
 from openpyxl import load_workbook
 
-CS = ("DRIVER={ODBC Driver 18 for SQL Server};SERVER=localhost;"
+CONNECTION_STRING = ("DRIVER={ODBC Driver 18 for SQL Server};SERVER=localhost;"
       "DATABASE=PumpConfiguratorDB;Trusted_Connection=yes;"
       "Encrypt=yes;TrustServerCertificate=yes;")
-BASE = "http://127.0.0.1:8080/api/v2/families/DEAN"
+API_BASE_URL = "http://127.0.0.1:8080/api/v2/families/DEAN"
 
 # Seal codependency fields held OUT of enforcement pending the A1 seal-vocab
 # crosswalk. This MUST stay identical to the set in
@@ -65,178 +72,178 @@ SEAL_CODEP_FIELDS = {
 # (Confirmed live at the start of this milestone.)
 FYBROC_FEASIBLE_BASELINE = 4500  # 4487 sheet rows + 13 Rev0.4 1500 pricing n/a exclusions
 
-_passed = 0
-_failed = 0
+_passed_count = 0
+_failed_count = 0
 
 
-def check(cond: bool, label: str, detail: str = "") -> None:
-    global _passed, _failed
-    if cond:
-        _passed += 1
+def check(condition: bool, label: str, detail: str = "") -> None:
+    global _passed_count, _failed_count
+    if condition:
+        _passed_count += 1
         print(f"  [PASS] {label}" + (f" ({detail})" if detail else ""))
     else:
-        _failed += 1
+        _failed_count += 1
         print(f"  [FAIL] {label}" + (f" ({detail})" if detail else ""))
 
 
-def post(path, payload):
-    req = urllib.request.Request(
-        BASE + path, data=json.dumps(payload).encode(),
+def post_json(path, payload):
+    request = urllib.request.Request(
+        API_BASE_URL + path, data=json.dumps(payload).encode(),
         headers={"Content-Type": "application/json"}, method="POST")
-    with urllib.request.urlopen(req, timeout=90) as r:
-        return json.loads(r.read())
+    with urllib.request.urlopen(request, timeout=90) as result:
+        return json.loads(result.read())
 
 
-def _load_d110():
+def load_dean_loader_module():
     """Import the Dean loader module WITHOUT running it (reuse its parser + the
     authoritative seal hold-out set, so this audit and the loader can never
     drift)."""
-    spec = importlib.util.spec_from_file_location(
+    module_spec = importlib.util.spec_from_file_location(
         "d110_load_dean_config_v01", "scripts/d110_load_dean_config_v01.py")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
+    dean_loader_module = importlib.util.module_from_spec(module_spec)
+    module_spec.loader.exec_module(dean_loader_module)
+    return dean_loader_module
 
 
-def _in(value, options):
-    v = str(value).strip().lower()
-    return any(str(o).strip().lower() == v for o in options)
+def is_value_in_options(value, options):
+    normalized_value = str(value).strip().lower()
+    return any(str(option).strip().lower() == normalized_value for option in options)
 
 
 def main() -> int:
-    d110 = _load_d110()
+    dean_loader = load_dean_loader_module()
     seal_fields = SEAL_CODEP_FIELDS
 
     # ---- Parse the authoritative workbook (ground truth) -------------------
     print("=== Authoritative workbook parse (Codependencies) ===")
-    wb = load_workbook(d110.WB_PATH, data_only=True, read_only=True)
-    codeps = d110.read_codependencies(wb)
-    wb.close()
-    total = len(codeps)
-    enforced = [(t, legs) for (t, legs) in codeps
+    workbook = load_workbook(dean_loader.WB_PATH, data_only=True, read_only=True)
+    codependencies = dean_loader.read_codependencies(workbook)
+    workbook.close()
+    total_count = len(codependencies)
+    enforced = [(table_name, legs) for (table_name, legs) in codependencies
                 if not any(code in seal_fields for code, _ in legs)]
-    seal_skipped = total - len(enforced)
-    exp_legdist = Counter(len(legs) for _, legs in enforced)
+    seal_skipped_count = total_count - len(enforced)
+    expected_leg_distribution = Counter(len(legs) for _, legs in enforced)
     enforced_leg_fields = {code.upper() for _, legs in enforced for code, _ in legs}
-    check(total > 0, "workbook Codependencies parsed", f"{total} total tuples")
-    print(f"  derived: {len(enforced)} enforced (non-seal), {seal_skipped} seal held-out, "
-          f"legs={dict(sorted(exp_legdist.items()))}")
+    check(total_count > 0, "workbook Codependencies parsed", f"{total_count} total tuples")
+    print(f"  derived: {len(enforced)} enforced (non-seal), {seal_skipped_count} seal held-out, "
+          f"legs={dict(sorted(expected_leg_distribution.items()))}")
 
     # ---- DB state ----------------------------------------------------------
     print("=== DB enforcement (cfg.FeasibleConstraint, DEAN) ===")
-    conn = pyodbc.connect(CS, autocommit=True)
-    cur = conn.cursor()
-    dean = cur.execute("SELECT PumpFamilyId FROM cfg.PumpFamily WHERE FamilyCode='DEAN'").fetchone()[0]
-    fyb = cur.execute("SELECT PumpFamilyId FROM cfg.PumpFamily WHERE FamilyCode='FYBROC'").fetchone()[0]
-    rows = cur.execute(
+    connection = pyodbc.connect(CONNECTION_STRING, autocommit=True)
+    cursor = connection.cursor()
+    dean_family_id = cursor.execute("SELECT PumpFamilyId FROM cfg.PumpFamily WHERE FamilyCode='DEAN'").fetchone()[0]
+    fybroc_family_id = cursor.execute("SELECT PumpFamilyId FROM cfg.PumpFamily WHERE FamilyCode='FYBROC'").fetchone()[0]
+    rows = cursor.execute(
         "SELECT Option1Field,Option2Field,Option3Field,Option4Field "
-        "FROM cfg.FeasibleConstraint WHERE PumpFamilyId=?", dean).fetchall()
+        "FROM cfg.FeasibleConstraint WHERE PumpFamilyId=?", dean_family_id).fetchall()
     db_count = len(rows)
-    db_legdist = Counter(sum(1 for f in r if f) for r in rows)
-    db_seal_touch = sum(
-        1 for r in rows if any((f or "").upper() in seal_fields for f in r))
-    db_leg_fields = {(f or "").upper() for r in rows for f in r if f}
+    db_leg_distribution = Counter(sum(1 for field_name in result if field_name) for result in rows)
+    db_seal_touching_count = sum(
+        1 for result in rows if any((field_name or "").upper() in seal_fields for field_name in result))
+    db_leg_fields = {(field_name or "").upper() for result in rows for field_name in result if field_name}
 
     # (1) count + leg distribution match the workbook-derived enforced set
     check(db_count == len(enforced),
           "DB DEAN FeasibleConstraint count == workbook non-seal enforced",
           f"db={db_count} workbook={len(enforced)}")
-    check(dict(db_legdist) == dict(exp_legdist),
+    check(dict(db_leg_distribution) == dict(expected_leg_distribution),
           "leg-count distribution matches workbook",
-          f"db={dict(sorted(db_legdist.items()))} wb={dict(sorted(exp_legdist.items()))}")
+          f"db={dict(sorted(db_leg_distribution.items()))} wb={dict(sorted(expected_leg_distribution.items()))}")
     # Secondary fixed cross-check (documented split 251 2-leg + 5 3-leg = 256).
-    check(db_count == 256 and db_legdist.get(2) == 251 and db_legdist.get(3) == 5,
+    check(db_count == 256 and db_leg_distribution.get(2) == 251 and db_leg_distribution.get(3) == 5,
           "matches documented enforced split (256 = 251 two-leg + 5 three-leg)",
-          f"{dict(sorted(db_legdist.items()))}")
+          f"{dict(sorted(db_leg_distribution.items()))}")
 
     # (2) no enforced row touches a seal field
-    check(db_seal_touch == 0,
+    check(db_seal_touching_count == 0,
           "no enforced DEAN row touches a seal field (seal omitted-not-discarded)",
-          f"{db_seal_touch} seal-touching rows")
+          f"{db_seal_touching_count} seal-touching rows")
 
     # (3) seal hold-out accounted for (total - enforced)
-    check(seal_skipped == total - len(enforced),
+    check(seal_skipped_count == total_count - len(enforced),
           "seal hold-out count accounted for (total - enforced)",
-          f"{seal_skipped} held out of {total}")
+          f"{seal_skipped_count} held out of {total_count}")
     # Documented figure cross-check.
-    check(seal_skipped == 519, "matches documented 519 seal tuples held out",
-          f"{seal_skipped}")
+    check(seal_skipped_count == 519, "matches documented 519 seal tuples held out",
+          f"{seal_skipped_count}")
 
     # (4) every enforced leg field maps through ConstraintFieldMap
-    cfm = {r[0].upper() for r in cur.execute(
+    constraint_field_names = {result[0].upper() for result in cursor.execute(
         "SELECT ConstraintFieldName FROM cfg.ConstraintFieldMap WHERE PumpFamilyId=?",
-        dean).fetchall()}
-    unmapped = sorted(f for f in db_leg_fields if f not in cfm)
+        dean_family_id).fetchall()}
+    unmapped = sorted(field_name for field_name in db_leg_fields if field_name not in constraint_field_names)
     check(not unmapped, "every enforced leg field is mapped in ConstraintFieldMap",
           f"unmapped={unmapped}" if unmapped else "all mapped")
 
     # (5) FYBROC isolation
-    fyb_count = cur.execute(
-        "SELECT COUNT(*) FROM cfg.FeasibleConstraint WHERE PumpFamilyId=?", fyb).fetchone()[0]
-    check(fyb_count == FYBROC_FEASIBLE_BASELINE,
+    fybroc_count = cursor.execute(
+        "SELECT COUNT(*) FROM cfg.FeasibleConstraint WHERE PumpFamilyId=?", fybroc_family_id).fetchone()[0]
+    check(fybroc_count == FYBROC_FEASIBLE_BASELINE,
           "FYBROC FeasibleConstraint unchanged vs baseline",
-          f"got={fyb_count} baseline={FYBROC_FEASIBLE_BASELINE}")
-    conn.close()
+          f"got={fybroc_count} baseline={FYBROC_FEASIBLE_BASELINE}")
+    connection.close()
 
     # ---- LIVE checks (fail-closed + no dead end) ---------------------------
     print("=== Live enforcement (API) ===")
     try:
-        post("/configurations/resolve-state", {"series": "CNV206", "selections": {}})
-        api_up = True
-    except (urllib.error.URLError, OSError) as e:
-        api_up = False
-        print(f"  [WARN] API not reachable ({e}); skipping live fail-closed / "
+        post_json("/configurations/resolve-state", {"series": "CNV206", "selections": {}})
+        is_api_up = True
+    except (urllib.error.URLError, OSError) as error:
+        is_api_up = False
+        print(f"  [WARN] API not reachable ({error}); skipping live fail-closed / "
               f"no-dead-end checks. Start the API to run them.")
 
-    if api_up:
+    if is_api_up:
         # (6) fail-closed: from the enforced 2-leg tuples, find a PRUNABLE rule -
         # a (driver_field=driver_value) that restricts a target field to a strict
         # SUBSET of that target's full codependency domain - then prove, live,
         # that no disallowed value survives when that driver value is selected.
         # We isolate the single rule by selecting ALT_SIZE (so the model resolves)
         # plus the driver, matching how audit_dean_config.py (3) isolates it.
-        two_leg = [legs for _, legs in enforced if len(legs) == 2]
-        domain = {}          # target_field -> all values any 2-leg rule governs
-        by_driver = {}       # (driver_field, driver_val, target_field) -> allowed
-        for (f0, v0), (f1, v1) in two_leg:
-            domain.setdefault(f1, set()).add(str(v1).strip().lower())
-            by_driver.setdefault(
-                (f0, str(v0).strip().lower(), f1), set()).add(str(v1).strip().lower())
+        two_leg_codependencies = [legs for _, legs in enforced if len(legs) == 2]
+        domain_values_by_target_field = {}          # target_field -> all values any 2-leg rule governs
+        allowed_values_by_rule = {}       # (driver_field, driver_val, target_field) -> allowed
+        for (driver_field_code, driver_value), (target_field_code, target_value) in two_leg_codependencies:
+            domain_values_by_target_field.setdefault(target_field_code, set()).add(str(target_value).strip().lower())
+            allowed_values_by_rule.setdefault(
+                (driver_field_code, str(driver_value).strip().lower(), target_field_code), set()).add(str(target_value).strip().lower())
 
         # A size to make a model resolvable (CNV206 has sizes).
-        seed = post("/configurations/resolve-state",
+        seed_state = post_json("/configurations/resolve-state",
                     {"series": "CNV206", "selections": {}})
-        size0 = seed.get("selections", {}).get("SIZE") or seed.get("selections", {}).get("ALT_SIZE")
+        seed_size = seed_state.get("selections", {}).get("SIZE") or seed_state.get("selections", {}).get("ALT_SIZE")
 
-        checked_failclosed = False
-        for (df, dv, tf), allowed in by_driver.items():
-            if df == "SERIES":
+        has_checked_fail_closed = False
+        for (rule_driver_field, rule_driver_value, rule_target_field), allowed in allowed_values_by_rule.items():
+            if rule_driver_field == "SERIES":
                 continue  # need a plain option driver to isolate on one series
-            disallowed = domain.get(tf, set()) - allowed
+            disallowed = domain_values_by_target_field.get(rule_target_field, set()) - allowed
             if not disallowed:
                 continue
-            seldict = {df: dv}
-            if size0:
-                seldict["SIZE"] = size0
+            driver_selections = {rule_driver_field: rule_driver_value}
+            if seed_size:
+                driver_selections["SIZE"] = seed_size
             try:
-                st = post("/configurations/resolve-state",
-                          {"series": "CNV206", "selections": seldict,
-                           "changed_field": df})
+                state = post_json("/configurations/resolve-state",
+                          {"series": "CNV206", "selections": driver_selections,
+                           "changed_field": rule_driver_field})
             except Exception:
                 continue
-            ordered = st.get("ordered_fields", [])
-            if df not in ordered or tf not in ordered:
+            ordered_fields = state.get("ordered_fields", [])
+            if rule_driver_field not in ordered_fields or rule_target_field not in ordered_fields:
                 continue
-            tgt_opts = st.get("allowable_options", {}).get(tf, [])
-            leaked = [v for v in disallowed if _in(v, tgt_opts)]
-            check(not leaked,
-                  f"fail-closed: {df}={dv} -> {tf} prunes disallowed values",
-                  f"{len(leaked)} leaked: {leaked[:3]}" if leaked
-                  else f"domain={len(domain[tf])}, allowed={len(allowed)}, "
+            target_options = state.get("allowable_options", {}).get(rule_target_field, [])
+            leaked_values = [normalized_value for normalized_value in disallowed if is_value_in_options(normalized_value, target_options)]
+            check(not leaked_values,
+                  f"fail-closed: {rule_driver_field}={rule_driver_value} -> {rule_target_field} prunes disallowed values",
+                  f"{len(leaked_values)} leaked: {leaked_values[:3]}" if leaked_values
+                  else f"domain={len(domain_values_by_target_field[rule_target_field])}, allowed={len(allowed)}, "
                        f"pruned={len(disallowed)}")
-            checked_failclosed = True
+            has_checked_fail_closed = True
             break
-        if not checked_failclosed:
+        if not has_checked_fail_closed:
             # Not a failure: fail-closed is also covered end-to-end by
             # scripts/audit_dean_config.py (3) (run in the same milestone gate).
             print("  [INFO] no isolable prunable 2-leg rule on CNV206; fail-closed "
@@ -244,21 +251,21 @@ def main() -> int:
 
         # (7) no dead end: full STD-seed walk for a few series.
         for series in ("CNV206", "PH2110", "R5140"):
-            st = post("/configurations/resolve-state", {"series": series, "selections": {}})
-            if not st.get("valid"):
-                check(False, f"{series}: resolve-state valid", str(st.get("errors")))
+            state = post_json("/configurations/resolve-state", {"series": series, "selections": {}})
+            if not state.get("valid"):
+                check(False, f"{series}: resolve-state valid", str(state.get("errors")))
                 continue
-            ao = st.get("allowable_options", {})
-            sel = st.get("selections", {})
-            empty = [fc for fc in st.get("ordered_fields", [])
-                     if fc not in sel and not ao.get(fc)]
-            check(not empty, f"{series}: no empty-option dead end",
-                  f"empty={empty[:4]}" if empty else "none")
+            allowable_options = state.get("allowable_options", {})
+            selections = state.get("selections", {})
+            empty_fields = [field_code for field_code in state.get("ordered_fields", [])
+                     if field_code not in selections and not allowable_options.get(field_code)]
+            check(not empty_fields, f"{series}: no empty-option dead end",
+                  f"empty={empty_fields[:4]}" if empty_fields else "none")
 
     print("=" * 72)
-    print(f"RESULT: {_passed} passed, {_failed} failed")
+    print(f"RESULT: {_passed_count} passed, {_failed_count} failed")
     print("=" * 72)
-    return 0 if _failed == 0 else 1
+    return 0 if _failed_count == 0 else 1
 
 
 if __name__ == "__main__":

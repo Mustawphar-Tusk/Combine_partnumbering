@@ -1,3 +1,22 @@
+"""Compile the Fybroc dependency candidates and report issues.
+
+Purpose: runs the Fybroc dependency compiler (src.compiler.fybroc_dependency_compiler)
+and fails the run when it records any issue with severity "Error".
+
+Source / inputs: config/dependency_profiles/fybroc_dependency_compiler.json (the
+profile names the workbook sources the compiler reads).
+
+Outputs / side effects: writes exports/fybroc_dependency_candidates.json,
+exports/fybroc_dependency_candidates.csv and exports/fybroc_dependency_issues.csv.
+Prints candidate, Series/Size/Trim relation, Motor/Modification relation and issue
+counts. No database access.
+
+Run:
+  uv run python scripts/compile_fybroc_dependencies.py
+
+Exit code: 0 when no Error-severity issue is recorded; otherwise exits with the
+message "Compilation produced N error(s)." (non-zero).
+"""
 from __future__ import annotations
 
 from pathlib import Path
@@ -35,15 +54,15 @@ def main() -> None:
     )
     print(f"Issues recorded: {report.issue_count:,}")
 
-    errors = [
+    error_issues = [
         issue
         for issue in report.issues
         if issue.severity == "Error"
     ]
 
-    if errors:
+    if error_issues:
         raise SystemExit(
-            f"Compilation produced {len(errors)} error(s)."
+            f"Compilation produced {len(error_issues)} error(s)."
         )
 
 

@@ -1,3 +1,23 @@
+"""Read-only verification of the installed M022.7 Fybroc Excel pricing bridge.
+
+Purpose: confirm the API workbook still has the required sheets, the M020 and
+M022.7 named ranges, the Price Check F5/D80/D81 overrides, the preserved
+`_API_Config!B20` formula, and the FybrocApiClient VBA procedures and
+write-back snippets.
+
+Source / inputs: the workbook (default output/M020/Price Estimator-Fybroc_API.xlsm,
+override with `--workbook <path>`), opened through Excel COM with ReadOnly=True.
+Requires real Microsoft Excel, pywin32, and Trust access to the VBA project
+object model.
+
+Outputs / side effects: read-only; prints the findings. The workbook is closed
+without saving.
+
+Run: `uv run python scripts/verify_m0227_fybroc_pricing_bridge.py [--workbook <path>]`
+
+Exit code: 0 iff no problems are found; 1 when any check fails (the problems are
+listed); raises FileNotFoundError if the workbook does not exist.
+"""
 from __future__ import annotations
 
 import argparse

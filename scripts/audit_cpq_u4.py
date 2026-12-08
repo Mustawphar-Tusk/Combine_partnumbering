@@ -1,4 +1,12 @@
-"""CPQ SPA U4 audit — engineer-authored quotes (option A, self-serve).
+"""Purpose: Audit CPQ SPA milestone U4: engineer-authored (self-serve) quotes, from entitlement through
+engineer-complete to the confirmed CPQ order. Re-runnable and self-cleaning.
+Source / inputs: the live v2 API (default http://127.0.0.1:8080, override with --base) using dev-mock
+X-Dev-* identities; SQL Server PumpConfiguratorDB for baseline watermark counts and cleanup.
+Outputs / side effects: creates a DEAN quote, party rows, a review case and an order confirmation
+through the API, then deletes the order confirmation, review case, quote and acct rows it created.
+Prints PASS/FAIL lines.
+Run: (API on 127.0.0.1:8080) uv run python scripts/audit_cpq_u4.py [--base URL]
+Exit code: 0 iff every check passes.
 
 Re-runnable, SELF-CLEANING. Verifies against a running dev-mock API
 (default http://127.0.0.1:8080; --base to override):
@@ -21,8 +29,6 @@ Re-runnable, SELF-CLEANING. Verifies against a running dev-mock API
      baseline.
 
 Cleans up the order confirmation, review case, quote, and acct rows it created.
-
-Usage:  uv run python scripts/audit_cpq_u4.py [--base URL]
 """
 import json
 import sys
@@ -33,21 +39,21 @@ import uuid
 import pyodbc
 
 _base_root = "http://127.0.0.1:8080"
-for i, a in enumerate(sys.argv):
-    if a == "--base" and i + 1 < len(sys.argv):
+for i, argument in enumerate(sys.argv):
+    if argument == "--base" and i + 1 < len(sys.argv):
         _base_root = sys.argv[i + 1]
 BASE = _base_root.rstrip("/") + "/api/v2"
 
-CONN = (
+CONNECTION_STRING = (
     "DRIVER={ODBC Driver 18 for SQL Server};SERVER=localhost;"
     "DATABASE=PumpConfiguratorDB;Trusted_Connection=yes;"
     "Encrypt=yes;TrustServerCertificate=yes;"
 )
-RUN = uuid.uuid4().hex[:10]
-COMPANY = f"U4 Co {RUN}"
+RUN_ID = uuid.uuid4().hex[:10]
+COMPANY = f"U4 Co {RUN_ID}"
 
 ENG_IND = "dev-engineering-ind"   # IND / DEAN (sql/28)
-CONFIGURATOR = f"u4-cfg-{RUN}"    # has create_quote but NOT author_quote
+CONFIGURATOR = f"u4-cfg-{RUN_ID}"    # has create_quote but NOT author_quote
 
 # Frozen isolation baseline (from the project watermarks).
 WATERMARKS = {
@@ -76,17 +82,17 @@ SHIP_TO = {
 }
 
 
-def hdr_eng(subject=ENG_IND):
+def build_engineer_headers(subject=ENG_IND):
     return {"X-Dev-Assume-Role": "engineering", "X-Dev-Subject": subject,
             "X-Dev-Email": subject + "@dev.local"}
 
 
-def hdr_cfg():
+def build_configurator_headers():
     return {"X-Dev-Assume-Role": "configurator", "X-Dev-Subject": CONFIGURATOR,
             "X-Dev-Email": CONFIGURATOR + "@dev.local"}
 
 
-def _parse(raw):
+def _parse_response_body(raw):
     raw = (raw or "").strip()
     if not raw:
         return None
@@ -98,33 +104,33 @@ def _parse(raw):
 
 def call(method, path, *, headers=None, body=None):
     data = json.dumps(body).encode() if body is not None else None
-    req = urllib.request.Request(BASE + path, data=data, method=method)
-    req.add_header("Content-Type", "application/json")
-    for k, v in (headers or {}).items():
-        req.add_header(k, v)
+    request = urllib.request.Request(BASE + path, data=data, method=method)
+    request.add_header("Content-Type", "application/json")
+    for key, value in (headers or {}).items():
+        request.add_header(key, value)
     try:
-        with urllib.request.urlopen(req, timeout=60) as r:
-            return r.status, _parse(r.read().decode())
-    except urllib.error.HTTPError as e:
-        return e.code, _parse(e.read().decode())
+        with urllib.request.urlopen(request, timeout=60) as response:
+            return response.status, _parse_response_body(response.read().decode())
+    except urllib.error.HTTPError as http_error:
+        return http_error.code, _parse_response_body(http_error.read().decode())
 
 
 results = []
-def ok(name, cond, detail=""):
-    results.append((name, bool(cond)))
-    print(("PASS" if cond else "FAIL"), name, "-", detail)
+def check(name, condition, detail=""):
+    results.append((name, bool(condition)))
+    print(("PASS" if condition else "FAIL"), name, "-", detail)
 
 
-def std_sel(family, series):
-    _, r = call("POST", f"/families/{family}/configurations/resolve-state",
-                body={"series": series, "selections": {}})
-    return r.get("selections", {})
+def get_standard_selections(family, series):
+    _, response = call("POST", f"/families/{family}/configurations/resolve-state",
+                              body={"series": series, "selections": {}})
+    return response.get("selections", {})
 
 
 def parties_match(got, want):
-    for k, v in want.items():
-        if (got or {}).get(k) != v:
-            return False, f"{k}: got {(got or {}).get(k)!r} want {v!r}"
+    for key, value in want.items():
+        if (got or {}).get(key) != value:
+            return False, f"{key}: got {(got or {}).get(key)!r} want {value!r}"
     return True, "all fields match"
 
 
@@ -132,115 +138,116 @@ def main():
     created_quotes = []
 
     # 1. Entitlement.
-    st, me_eng = call("GET", "/me", headers=hdr_eng())
-    ok("engineer /me has author_quote",
-       st == 200 and me_eng.get("capabilities", {}).get("author_quote") is True,
-       f"caps={me_eng.get('capabilities', {}).get('author_quote')}")
-    st, me_cfg = call("GET", "/me", headers=hdr_cfg())
-    ok("configurator /me lacks author_quote",
-       st == 200 and not me_cfg.get("capabilities", {}).get("author_quote"),
-       f"caps={me_cfg.get('capabilities', {}).get('author_quote')}")
+    status, me_eng = call("GET", "/me", headers=build_engineer_headers())
+    check("engineer /me has author_quote",
+          status == 200 and me_eng.get("capabilities", {}).get("author_quote") is True,
+          f"caps={me_eng.get('capabilities', {}).get('author_quote')}")
+    status, me_cfg = call("GET", "/me", headers=build_configurator_headers())
+    check("configurator /me lacks author_quote",
+          status == 200 and not me_cfg.get("capabilities", {}).get("author_quote"),
+          f"caps={me_cfg.get('capabilities', {}).get('author_quote')}")
 
     # 2. Engineer creates a DEAN quote from scratch.
-    st, q = call("POST", "/families/DEAN/quotes", headers=hdr_eng(),
-                 body={"site_code": "IND", "customer_name": COMPANY})
-    qid = q.get("quote_header_id") if st in (200, 201) else None
-    created_quotes.append(qid)
-    ok("engineer created DEAN quote (Draft)",
-       qid is not None and q.get("status") == "Draft", f"qid={qid} status={q.get('status')}")
+    status, quote = call("POST", "/families/DEAN/quotes", headers=build_engineer_headers(),
+                         body={"site_code": "IND", "customer_name": COMPANY})
+    quote_header_id = quote.get("quote_header_id") if status in (200, 201) else None
+    created_quotes.append(quote_header_id)
+    check("engineer created DEAN quote (Draft)",
+          quote_header_id is not None and quote.get("status") == "Draft",
+          f"qid={quote_header_id} status={quote.get('status')}")
 
     # 3. Upsert contact + ship-to, then GET.
-    st_c, _ = call("PUT", f"/quotes/{qid}/parties/CONTACT", headers=hdr_eng(), body=CONTACT)
-    st_s, _ = call("PUT", f"/quotes/{qid}/parties/SHIP_TO", headers=hdr_eng(), body=SHIP_TO)
-    ok("upsert CONTACT + SHIP_TO 200", st_c == 200 and st_s == 200, f"c={st_c} s={st_s}")
-    st, parties = call("GET", f"/quotes/{qid}/parties", headers=hdr_eng())
-    plist = parties.get("parties", []) if st == 200 else []
-    got_c = next((p for p in plist if p.get("kind") == "CONTACT"), None)
-    got_s = next((p for p in plist if p.get("kind") == "SHIP_TO"), None)
-    mc, dc = parties_match(got_c, CONTACT)
-    ms, ds = parties_match(got_s, SHIP_TO)
-    ok("GET parties returns CONTACT matching written values", mc, dc)
-    ok("GET parties returns SHIP_TO matching written values", ms, ds)
+    contact_status, _ = call("PUT", f"/quotes/{quote_header_id}/parties/CONTACT", headers=build_engineer_headers(), body=CONTACT)
+    ship_to_status, _ = call("PUT", f"/quotes/{quote_header_id}/parties/SHIP_TO", headers=build_engineer_headers(), body=SHIP_TO)
+    check("upsert CONTACT + SHIP_TO 200", contact_status == 200 and ship_to_status == 200, f"c={contact_status} s={ship_to_status}")
+    status, parties = call("GET", f"/quotes/{quote_header_id}/parties", headers=build_engineer_headers())
+    party_list = parties.get("parties", []) if status == 200 else []
+    got_contact = next((party for party in party_list if party.get("kind") == "CONTACT"), None)
+    got_ship_to = next((party for party in party_list if party.get("kind") == "SHIP_TO"), None)
+    contact_matches, contact_detail = parties_match(got_contact, CONTACT)
+    ship_to_matches, ship_to_detail = parties_match(got_ship_to, SHIP_TO)
+    check("GET parties returns CONTACT matching written values", contact_matches, contact_detail)
+    check("GET parties returns SHIP_TO matching written values", ship_to_matches, ship_to_detail)
 
     # 4. Add a DEAN line.
-    sel = std_sel("DEAN", "RA3146")
-    st, line = call("POST", f"/families/DEAN/quotes/{qid}/lines", headers=hdr_eng(),
-                    body={"series": "RA3146", "selections": {"SERIES": "RA3146", **sel},
-                          "quantity": 1, "requested_by": ENG_IND})
-    ok("engineer added a DEAN line", st in (200, 201) and line.get("quote_line_id"),
-       f"status={st} pricing={line.get('pricing_status')}")
+    selections = get_standard_selections("DEAN", "RA3146")
+    status, line = call("POST", f"/families/DEAN/quotes/{quote_header_id}/lines", headers=build_engineer_headers(),
+                        body={"series": "RA3146", "selections": {"SERIES": "RA3146", **selections},
+                              "quantity": 1, "requested_by": ENG_IND})
+    check("engineer added a DEAN line", status in (200, 201) and line.get("quote_line_id"),
+          f"status={status} pricing={line.get('pricing_status')}")
 
     # 5. engineer-complete (resolves the C/F line at its current unit price).
-    st, done = call("POST", f"/quotes/{qid}/engineer-complete", headers=hdr_eng(),
-                    body={"lead_time_days": 17, "notes": "u4 self-serve",
-                          "line_prices": [{"line_number": line.get("line_number", 1),
-                                           "resolved_unit_price": 4321.0,
-                                           "custom_spec": "audit resolved"}]})
-    cpq = done.get("cpq_order_number") if st in (200, 201) else None
-    case_id = done.get("review_case_id") if st in (200, 201) else None
-    ok("engineer-complete -> CPQ order", bool(cpq) and cpq.startswith("CPQ-"),
-       f"status={st} cpq={cpq} case={case_id} detail={done}")
+    status, completion = call("POST", f"/quotes/{quote_header_id}/engineer-complete", headers=build_engineer_headers(),
+                              body={"lead_time_days": 17, "notes": "u4 self-serve",
+                                    "line_prices": [{"line_number": line.get("line_number", 1),
+                                                     "resolved_unit_price": 4321.0,
+                                                     "custom_spec": "audit resolved"}]})
+    cpq_order_number = completion.get("cpq_order_number") if status in (200, 201) else None
+    case_id = completion.get("review_case_id") if status in (200, 201) else None
+    check("engineer-complete -> CPQ order", bool(cpq_order_number) and cpq_order_number.startswith("CPQ-"),
+          f"status={status} cpq={cpq_order_number} case={case_id} detail={completion}")
 
     # 5b. Idempotent retry -> same order.
-    st2, done2 = call("POST", f"/quotes/{qid}/engineer-complete", headers=hdr_eng(),
-                      body={"lead_time_days": 17,
-                            "line_prices": [{"line_number": line.get("line_number", 1),
-                                             "resolved_unit_price": 4321.0}]})
-    ok("engineer-complete idempotent (same CPQ order)",
-       st2 in (200, 201) and done2.get("cpq_order_number") == cpq,
-       f"status={st2} cpq={done2.get('cpq_order_number')} was_existing={done2.get('was_existing')}")
+    retry_status, retry_completion = call("POST", f"/quotes/{quote_header_id}/engineer-complete", headers=build_engineer_headers(),
+                                          body={"lead_time_days": 17,
+                                                "line_prices": [{"line_number": line.get("line_number", 1),
+                                                                 "resolved_unit_price": 4321.0}]})
+    check("engineer-complete idempotent (same CPQ order)",
+          retry_status in (200, 201) and retry_completion.get("cpq_order_number") == cpq_order_number,
+          f"status={retry_status} cpq={retry_completion.get('cpq_order_number')} was_existing={retry_completion.get('was_existing')}")
 
     # 6. Order document carries contact + ship_to + customer_name.
-    st, order = call("GET", f"/orders/by-case/{case_id}", headers=hdr_eng())
-    docu = order.get("document", {}) if st == 200 else {}
-    mco, dco = parties_match(docu.get("contact"), CONTACT)
-    mso, dso = parties_match(docu.get("ship_to"), SHIP_TO)
-    ok("order doc contact matches", mco, dco)
-    ok("order doc ship_to matches", mso, dso)
-    ok("order doc customer_name present", docu.get("customer_name") == COMPANY,
-       f"customer_name={docu.get('customer_name')}")
+    status, order = call("GET", f"/orders/by-case/{case_id}", headers=build_engineer_headers())
+    document = order.get("document", {}) if status == 200 else {}
+    order_contact_matches, order_contact_detail = parties_match(document.get("contact"), CONTACT)
+    order_ship_to_matches, order_ship_to_detail = parties_match(document.get("ship_to"), SHIP_TO)
+    check("order doc contact matches", order_contact_matches, order_contact_detail)
+    check("order doc ship_to matches", order_ship_to_matches, order_ship_to_detail)
+    check("order doc customer_name present", document.get("customer_name") == COMPANY,
+          f"customer_name={document.get('customer_name')}")
 
     # 7. Draft-only guard: the quote is no longer Draft after completion.
-    st, _ = call("PUT", f"/quotes/{qid}/parties/CONTACT", headers=hdr_eng(),
-                 body={**CONTACT, "phone": "000"})
-    ok("upsert party on non-draft quote -> 409", st == 409, f"status={st}")
+    status, _ = call("PUT", f"/quotes/{quote_header_id}/parties/CONTACT", headers=build_engineer_headers(),
+                     body={**CONTACT, "phone": "000"})
+    check("upsert party on non-draft quote -> 409", status == 409, f"status={status}")
 
     # 8. Isolation watermarks unchanged.
-    c = pyodbc.connect(CONN, autocommit=True).cursor()
+    cursor = pyodbc.connect(CONNECTION_STRING, autocommit=True).cursor()
     for name, (sql, want) in WATERMARKS.items():
-        got = c.execute(sql).fetchone()[0]
-        ok(f"watermark {name} == {want}", got == want, f"got={got}")
+        got = cursor.execute(sql).fetchone()[0]
+        check(f"watermark {name} == {want}", got == want, f"got={got}")
 
-    passed = sum(1 for _, p in results if p)
+    passed = sum(1 for _, is_passed in results if is_passed)
     cleanup(created_quotes)
     print(f"\nCPQ U4 AUDIT: {passed}/{len(results)} checks passed")
     return 0 if passed == len(results) else 1
 
 
 def cleanup(quote_ids):
-    c = pyodbc.connect(CONN, autocommit=True)
+    connection = pyodbc.connect(CONNECTION_STRING, autocommit=True)
     try:
-        cur = c.cursor()
-        for qid in quote_ids:
-            if qid is None:
+        cursor = connection.cursor()
+        for quote_header_id in quote_ids:
+            if quote_header_id is None:
                 continue
-            case_ids = [r[0] for r in cur.execute(
-                "SELECT ReviewCaseId FROM acct.ReviewCase WHERE QuoteHeaderId = ?", qid).fetchall()]
-            for cid in case_ids:
-                cur.execute("DELETE FROM quote.OrderConfirmation WHERE ReviewCaseId = ?", cid)
-                cur.execute("DELETE FROM acct.ReviewEvent WHERE ReviewCaseId = ?", cid)
-                cur.execute("DELETE FROM acct.ReviewCaseLine WHERE ReviewCaseId = ?", cid)
-                cur.execute("DELETE FROM acct.Notification WHERE ResourceType IN ('order','review_case') "
-                            "AND ResourceId = ?", str(cid))
-                cur.execute("DELETE FROM acct.ReviewCase WHERE ReviewCaseId = ?", cid)
-            cur.execute("DELETE FROM quote.QuoteParty WHERE QuoteHeaderId = ?", qid)
-            cur.execute("DELETE FROM quote.QuoteLineCustomization WHERE QuoteLineId IN "
-                        "(SELECT QuoteLineId FROM quote.QuoteLine WHERE QuoteHeaderId = ?)", qid)
-            cur.execute("DELETE FROM quote.QuoteLine WHERE QuoteHeaderId = ?", qid)
-            cur.execute("DELETE FROM quote.QuoteHeader WHERE QuoteHeaderId = ?", qid)
+            case_ids = [row[0] for row in cursor.execute(
+                "SELECT ReviewCaseId FROM acct.ReviewCase WHERE QuoteHeaderId = ?", quote_header_id).fetchall()]
+            for review_case_id in case_ids:
+                cursor.execute("DELETE FROM quote.OrderConfirmation WHERE ReviewCaseId = ?", review_case_id)
+                cursor.execute("DELETE FROM acct.ReviewEvent WHERE ReviewCaseId = ?", review_case_id)
+                cursor.execute("DELETE FROM acct.ReviewCaseLine WHERE ReviewCaseId = ?", review_case_id)
+                cursor.execute("DELETE FROM acct.Notification WHERE ResourceType IN ('order','review_case') "
+                               "AND ResourceId = ?", str(review_case_id))
+                cursor.execute("DELETE FROM acct.ReviewCase WHERE ReviewCaseId = ?", review_case_id)
+            cursor.execute("DELETE FROM quote.QuoteParty WHERE QuoteHeaderId = ?", quote_header_id)
+            cursor.execute("DELETE FROM quote.QuoteLineCustomization WHERE QuoteLineId IN "
+                           "(SELECT QuoteLineId FROM quote.QuoteLine WHERE QuoteHeaderId = ?)", quote_header_id)
+            cursor.execute("DELETE FROM quote.QuoteLine WHERE QuoteHeaderId = ?", quote_header_id)
+            cursor.execute("DELETE FROM quote.QuoteHeader WHERE QuoteHeaderId = ?", quote_header_id)
         # Engineer AppUsers are seeded (keep them); only remove notifications we made.
     finally:
-        c.close()
+        connection.close()
 
 
 if __name__ == "__main__":

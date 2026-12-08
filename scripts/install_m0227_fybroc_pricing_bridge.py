@@ -1,3 +1,24 @@
+"""Install the M022.7 Fybroc Excel pricing bridge into the API workbook.
+
+Purpose: add the API_* pricing named ranges and labels to the `_API_Config`
+sheet and replace the FybrocApiClient VBA module, so BASE_PUMP and SEAL prices
+from the API are written back to Price Check!Q80 and Q81.
+
+Source / inputs: the workbook (default output/M020/Price Estimator-Fybroc_API.xlsm,
+override with `--workbook <path>`) and vba/FybrocApiClient.bas, which must already
+carry the "M022.7 - Fybroc API component pricing bridge." patch. Requires real
+Microsoft Excel, pywin32, and Trust access to the VBA project object model.
+
+Outputs / side effects: copies the workbook to
+backups/M0227/<stem>_before_m0227_<timestamp><suffix> first, then MODIFIES AND
+SAVES the workbook in place (named ranges, `_API_Config` labels, VBA module).
+No database access.
+
+Run: `uv run python scripts/install_m0227_fybroc_pricing_bridge.py [--workbook <path>]`
+
+Exit code: 0 on success; raises (non-zero) if the workbook, VBA source or expected
+sheet formulas are missing.
+"""
 from __future__ import annotations
 
 import argparse
@@ -25,12 +46,12 @@ API_FIELDS = (
 )
 
 
-def add_or_replace_name(workbook, name: str, refers_to: str) -> None:
+def add_or_replace_name(workbook, defined_name: str, refers_to: str) -> None:
     try:
-        workbook.Names(name).Delete()
+        workbook.Names(defined_name).Delete()
     except Exception:
         pass
-    workbook.Names.Add(Name=name, RefersTo=refers_to, Visible=False)
+    workbook.Names.Add(Name=defined_name, RefersTo=refers_to, Visible=False)
 
 
 def replace_vba_module(workbook, module_path: Path) -> None:
@@ -99,11 +120,11 @@ def main() -> int:
         if 'IF(Q81<>"", Q81' not in d81_formula:
             raise RuntimeError("Price Check!D81 no longer exposes the expected Q81 override.")
 
-        for name, label_cell, value_cell, label in API_FIELDS:
+        for defined_name, label_cell, value_cell, label in API_FIELDS:
             bridge_sheet.Range(label_cell).Value = label
             add_or_replace_name(
                 workbook,
-                name,
+                defined_name,
                 f"='_API_Config'!${value_cell[0]}${value_cell[1:]}",
             )
 

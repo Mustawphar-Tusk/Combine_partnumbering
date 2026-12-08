@@ -1,3 +1,21 @@
+"""Compile option constraints (options, dependencies, constraint candidates) from workbook discovery output.
+
+Purpose: turn the discovered workbook structure plus the option-constraint
+profiles into constraint candidates and legacy invalid-marker counts, and fail if
+any issue has severity "Error".
+
+Source / inputs: exports/workbook_discovery.json (produced by
+`python -m scripts.discover_workbooks`) and the profiles in
+config/option_constraint_profiles/.
+
+Outputs / side effects: writes exports/option_constraint_candidates.json and the
+CSV files that save_csv() writes into exports/. No database access.
+
+Run: `uv run python scripts/compile_option_constraints.py`
+
+Exit code: 0 on success; non-zero (SystemExit with a message) when the discovery
+file is missing or the report contains one or more Error issues.
+"""
 from __future__ import annotations
 
 import sys

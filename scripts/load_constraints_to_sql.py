@@ -6,11 +6,21 @@ PumpFamilyId=FYBROC rows and inserts with PumpFamilyId set, so Dean's rows and
 the family-scoping/Option4 columns are preserved. Source is the Rev0.4-derived
 FYBROC_CONSTRAINT_MODEL.json (Rev0.4 supersedes Rev0.3; constraint content is
 identical between the two revisions - verified in docs/evidence/REV04_CONSTRAINTS/).
+
+Purpose: publish the compiled Fybroc feasible-constraint rows for runtime enforcement.
+Source / inputs: docs/evidence/F120/FYBROC_CONSTRAINT_MODEL.json (constraint_index
+with resolved tables); cfg.PumpFamily (FamilyCode='FYBROC').
+Outputs / side effects: DELETEs the FYBROC rows of cfg.FeasibleConstraint and
+INSERTs the reloaded rows (autocommit); prints the total and per-table counts.
+WRITES TO THE DATABASE.
+Run: uv run python scripts/load_constraints_to_sql.py   (from the project root)
+Exit code: non-zero (AssertionError) if non-FYBROC row counts changed during the
+reload; 0 otherwise. Not an audit.
 """
 import json
 import pyodbc
 
-conn_str = (
+CONNECTION_STRING = (
     "DRIVER={ODBC Driver 18 for SQL Server};"
     "SERVER=localhost;"
     "DATABASE=PumpConfiguratorDB;"
@@ -22,10 +32,10 @@ conn_str = (
 
 def main():
     # Load constraint model
-    d = json.load(open("docs/evidence/F120/FYBROC_CONSTRAINT_MODEL.json", encoding="utf-8"))
+    model = json.load(open("docs/evidence/F120/FYBROC_CONSTRAINT_MODEL.json", encoding="utf-8"))
 
-    conn = pyodbc.connect(conn_str, autocommit=True)
-    cursor = conn.cursor()
+    connection = pyodbc.connect(CONNECTION_STRING, autocommit=True)
+    cursor = connection.cursor()
 
     # FYBROC family id (rows are family-scoped; NEVER touch other families).
     family_id = cursor.execute(
@@ -43,7 +53,7 @@ def main():
 
     # Load each constraint table
     total = 0
-    for entry in d["constraint_index"]:
+    for entry in model["constraint_index"]:
         table_name = entry.get("table_name")
         resolved = entry.get("resolved_table")
         if not table_name or not resolved:
@@ -69,8 +79,8 @@ def main():
         # option-VALUE columns are all header columns except the Allowed one, in
         # order, so Option1/2/3 map correctly regardless of arity.
         allowed_idx = next(
-            (i for i, h in enumerate(headers)
-             if str(h).strip().lower().rstrip("?") == "allowed"),
+            (i for i, header_text in enumerate(headers)
+             if str(header_text).strip().lower().rstrip("?") == "allowed"),
             len(headers) - 1,  # fallback: last column
         )
         value_header_idxs = [i for i in range(len(headers)) if i != allowed_idx]
@@ -82,16 +92,16 @@ def main():
         opt3_field = opt_fields[2] if len(opt_fields) > 2 else ""
 
         for row in rows:
-            vals = list(row.values())
+            row_values = list(row.values())
 
-            def _v(i):
-                return vals[i] if 0 <= i < len(vals) else None
+            def _value_at(i):
+                return row_values[i] if 0 <= i < len(row_values) else None
 
-            opt_vals = [_v(i) for i in value_header_idxs]
+            opt_vals = [_value_at(i) for i in value_header_idxs]
             opt1_val = opt_vals[0] if len(opt_vals) > 0 else ""
             opt2_val = opt_vals[1] if len(opt_vals) > 1 else ""
             opt3_val = opt_vals[2] if len(opt_vals) > 2 else None
-            allowed = _v(allowed_idx)
+            allowed = _value_at(allowed_idx)
 
             if opt1_val:
                 cursor.execute(
@@ -126,7 +136,7 @@ def main():
     ).fetchall():
         print(f"  {row[0]}: {row[1]} rows")
 
-    conn.close()
+    connection.close()
 
 
 if __name__ == "__main__":

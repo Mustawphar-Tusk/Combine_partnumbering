@@ -14,6 +14,9 @@ uv run python scripts/<name>.py [--dry-run]
 - Scripts marked **WB** read the Excel sources in `workbooks/` (not in git; shared separately).
 - Scripts marked **writes** change the database. Every Dean loader is Dean-only and checks that Fybroc rows are unchanged.
 - One-time scripts that were removed are listed in [docs/RETIRED_SCRIPTS.md](../docs/RETIRED_SCRIPTS.md).
+- Every script starts with the same header (Purpose, Source / inputs, Outputs / side effects,
+  Run, Exit code) and uses descriptive names. New and edited scripts follow
+  [.kiro/steering/script-conventions.md](../.kiro/steering/script-conventions.md).
 
 ## 1. Regression gate and audits
 

@@ -1,21 +1,29 @@
 """Compile Fybroc Rev0.4 pricing into a publisher-ready compilation JSON.
 
-Reads Fybroc Configuration Rev0.4.xlsx (read-only, via a disposable copy so the
-authoritative workbook is never touched or locked), extracts pricing blocks per
-the Rev0.4 pricing profile, and writes exports/fybroc_rev04_pricing.json in the
-shape src/pricing_engine/publisher.py consumes ({issue_count, candidates:[...]}).
+Purpose: extracts the pricing blocks defined by the Rev0.4 pricing profile into
+candidate price rules in the shape src/pricing_engine/publisher.py consumes
+({issue_count, candidates:[...]}). By default it compiles the PHASE A block set
+(BASE_PUMP + SEAL). --phase b (or --all) also compiles the full component set
+(Phase B), which adds the remaining blocks + motor tables via the profile's
+phase_b_blocks / phase_b_motor_tables. C/F rows are kept for every block (the UI
+shows them explicitly), except the motor tables, where only priced rows are kept
+(see the motor loop). 'n/a' cells are never published.
 
-By default it compiles the PHASE A block set (BASE_PUMP + SEAL). Pass
---phase b (or --all) to also compile the full component set (Phase B), which
-adds the remaining blocks + motor tables via the profile's phase_b config.
+Source / inputs: config/pricing_profiles/fybroc_rev04.json (profile) and the
+workbook it names in "source_workbook" (Fybroc Configuration Rev0.4.xlsx). The
+workbook is read only, through a disposable temporary copy, so the authoritative
+file is never touched or locked.
 
-C/F rows are kept for every block (the UI shows them explicitly), except the
-motor tables, where only priced rows are kept (see the motor loop). 'n/a' cells
-are never published.
+Outputs / side effects: writes exports/fybroc_rev04_pricing.json. The temporary
+workbook copy is deleted afterwards. No database access. Prints per-block candidate
+counts and totals.
 
-Usage:
-    python scripts/compile_fybroc_rev04_pricing.py                 # phase A
-    python scripts/compile_fybroc_rev04_pricing.py --all           # phase A + B
+Run:
+  uv run python scripts/compile_fybroc_rev04_pricing.py                 # phase A
+  uv run python scripts/compile_fybroc_rev04_pricing.py --all           # phase A + B
+
+Exit code: 0 on success; exits with a message if a profile block is not found on its
+sheet.
 """
 from __future__ import annotations
 
@@ -46,8 +54,8 @@ class _Cell:
 
 
 class _Grid:
-    """In-memory worksheet slice that supports ws.cell(row, column).value,
-    ws.title, ws.max_row, ws.max_column. Populated by ONE sequential read in
+    """In-memory worksheet slice that supports worksheet.cell(row, column).value,
+    worksheet.title, worksheet.max_row, worksheet.max_column. Populated by ONE sequential read in
     read-only mode (fast), so the block extractor's random cell access is O(1)
     dict lookups instead of slow openpyxl read-only random access."""
 
@@ -57,23 +65,23 @@ class _Grid:
         self._data: dict[tuple[int, int], object] = {}
         self.max_row = len(rows)
         self.max_column = max_col
-        for ri, row in enumerate(rows, start=1):
-            for ci, val in enumerate(row, start=1):
-                if val is not None:
-                    self._data[(ri, ci)] = val
+        for row_index, row in enumerate(rows, start=1):
+            for column_index, cell_value in enumerate(row, start=1):
+                if cell_value is not None:
+                    self._data[(row_index, column_index)] = cell_value
 
     def cell(self, row: int, column: int) -> _Cell:
         return _Cell(self._data.get((row, column)))
 
 
-def materialize(ws, max_rows: int, max_col: int) -> _Grid:
+def materialize(worksheet, max_rows: int, max_col: int) -> _Grid:
     """Read the first `max_rows` rows x `max_col` cols of a read-only worksheet
     in a single sequential pass."""
     rows: list[tuple] = []
-    for i, row in enumerate(ws.iter_rows(min_row=1, max_row=max_rows,
+    for i, row in enumerate(worksheet.iter_rows(min_row=1, max_row=max_rows,
                                          max_col=max_col, values_only=True)):
         rows.append(row)
-    return _Grid(ws.title, rows, max_col)
+    return _Grid(worksheet.title, rows, max_col)
 
 
 def _load_profile() -> dict:
@@ -93,19 +101,19 @@ SHEET_CAPS = {
 }
 
 
-def compile_blocks(wb, profile: dict, block_specs: list[dict]) -> list[dict]:
+def compile_blocks(workbook, profile: dict, block_specs: list[dict]) -> list[dict]:
     workbook_name = profile["workbook_name"]
     candidates: list[dict] = []
-    seen_desc: set[tuple[str, str]] = set()
+    seen_blocks: set[tuple[str, str]] = set()
     grids: dict[str, _Grid] = {}
     for spec in block_specs:
         sheet = spec["sheet"]
         if sheet not in grids:
-            rmax, cmax = SHEET_CAPS.get(sheet, (7000, 60))
-            print(f"  [materialize] {sheet} ({rmax}x{cmax}) ...")
-            grids[sheet] = materialize(wb[sheet], rmax, cmax)
-        ws = grids[sheet]
-        blocks = detect_blocks(ws, max_col=ws.max_column)
+            row_cap, column_cap = SHEET_CAPS.get(sheet, (7000, 60))
+            print(f"  [materialize] {sheet} ({row_cap}x{column_cap}) ...")
+            grids[sheet] = materialize(workbook[sheet], row_cap, column_cap)
+        worksheet = grids[sheet]
+        blocks = detect_blocks(worksheet, max_col=worksheet.max_column)
         block = find_block(blocks, spec["description_contains"])
         if block is None:
             raise SystemExit(
@@ -113,12 +121,12 @@ def compile_blocks(wb, profile: dict, block_specs: list[dict]) -> list[dict]:
             )
         # Guard against accidentally matching the same block twice.
         key = (sheet, block.description or "")
-        if (key, spec["component_code"]) in seen_desc:
+        if (key, spec["component_code"]) in seen_blocks:
             continue
-        seen_desc.add((key, spec["component_code"]))
+        seen_blocks.add((key, spec["component_code"]))
 
         rows = extract_block_candidates(
-            ws, block,
+            worksheet, block,
             component_code=spec["component_code"],
             condition_fields=spec["condition_fields"],
             workbook_name=workbook_name,
@@ -132,89 +140,89 @@ def compile_blocks(wb, profile: dict, block_specs: list[dict]) -> list[dict]:
 
 
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--phase", choices=["a", "b"], default="a")
-    ap.add_argument("--all", action="store_true", help="phase A + B")
-    a = ap.parse_args()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--phase", choices=["a", "b"], default="a")
+    parser.add_argument("--all", action="store_true", help="phase A + B")
+    args = parser.parse_args()
 
     profile = _load_profile()
-    src = ROOT / profile["source_workbook"]
-    tdir = Path(tempfile.mkdtemp(prefix="rev04pub_"))
-    tmp = tdir / src.name
-    shutil.copy2(src, tmp)
+    source_path = ROOT / profile["source_workbook"]
+    temp_dir = Path(tempfile.mkdtemp(prefix="rev04pub_"))
+    temp_workbook_path = temp_dir / source_path.name
+    shutil.copy2(source_path, temp_workbook_path)
 
     try:
         # read_only=True is fast for the SINGLE sequential pass materialize()
         # does; the block extractor then works against the in-memory _Grid.
-        wb = openpyxl.load_workbook(str(tmp), read_only=True, data_only=True)
+        workbook = openpyxl.load_workbook(str(temp_workbook_path), read_only=True, data_only=True)
         specs = list(profile["phase_a_blocks"])
-        if a.phase == "b" or a.all:
+        if args.phase == "b" or args.all:
             specs += list(profile.get("phase_b_blocks", []))
-        print(f"Compiling {len(specs)} block spec(s) from {src.name} ...")
-        candidates = compile_blocks(wb, profile, specs)
+        print(f"Compiling {len(specs)} block spec(s) from {source_path.name} ...")
+        candidates = compile_blocks(workbook, profile, specs)
 
         # Motor flat tables (Phase B only) - large; materialize sequentially.
-        if a.phase == "b" or a.all:
-            for mt in profile.get("phase_b_motor_tables", []):
-                sheet = mt["sheet"]
-                rmax, cmax = SHEET_CAPS.get(sheet, (151000, 14))
-                print(f"  [materialize motor] {sheet} ({rmax}x{cmax}) ...")
-                grid = materialize(wb[sheet], rmax, cmax)
+        if args.phase == "b" or args.all:
+            for motor_table in profile.get("phase_b_motor_tables", []):
+                sheet = motor_table["sheet"]
+                row_cap, column_cap = SHEET_CAPS.get(sheet, (151000, 14))
+                print(f"  [materialize motor] {sheet} ({row_cap}x{column_cap}) ...")
+                grid = materialize(workbook[sheet], row_cap, column_cap)
                 rows = extract_motor_candidates(
-                    grid, series=mt["series"],
+                    grid, series=motor_table["series"],
                     workbook_name=profile["workbook_name"],
-                    component_code=mt["component_code"],
+                    component_code=motor_table["component_code"],
                 )
                 # Motor tables are a full cross-product (~144k rows) and ~99.9% C/F.
                 # An unmatched motor already resolves to C/F at runtime, so only
                 # the priced motor rows are kept. Every other block keeps its C/F
                 # rows so the UI shows them explicitly.
-                priced = [c for c in rows if c["pricing_status"] == "found"]
-                print(f"  {sheet} -> {mt['component_code']} ({mt['series']}): "
+                priced = [candidate for candidate in rows if candidate["pricing_status"] == "found"]
+                print(f"  {sheet} -> {motor_table['component_code']} ({motor_table['series']}): "
                       f"{len(priced)} priced of {len(rows)} rows (C/F rows not kept)")
                 candidates.extend(priced)
-        wb.close()
+        workbook.close()
     finally:
-        shutil.rmtree(tdir, ignore_errors=True)
+        shutil.rmtree(temp_dir, ignore_errors=True)
 
     # De-duplicate exact duplicate candidates (same component + conditions).
     # Series-less blocks are scoped by their worksheet later (merge step), so
     # the worksheet is part of the key: identical rows on the 1500 and 5500
     # sheets are both kept.
-    def _key(c):
-        conds = tuple((cd["field_code"], cd["comparison_value"]) for cd in c["conditions"])
-        sheet = c["worksheet_name"] if not c.get("series_code") else None
-        return (c["component_code"], c.get("series_code"), sheet, conds)
+    def build_candidate_key(candidate):
+        conditions = tuple((condition["field_code"], condition["comparison_value"]) for condition in candidate["conditions"])
+        sheet = candidate["worksheet_name"] if not candidate.get("series_code") else None
+        return (candidate["component_code"], candidate.get("series_code"), sheet, conditions)
     unique = {}
-    dupes = 0
-    for c in candidates:
-        k = _key(c)
-        if k in unique:
-            dupes += 1
+    duplicate_count = 0
+    for candidate in candidates:
+        candidate_key = build_candidate_key(candidate)
+        if candidate_key in unique:
+            duplicate_count += 1
             continue
-        unique[k] = c
+        unique[candidate_key] = candidate
     candidates = list(unique.values())
 
-    out = {
+    compilation = {
         "artifact": "FYBROC_REV04_PRICING",
         "generated_utc": datetime.now(timezone.utc).isoformat(),
         "source_workbook": profile["source_workbook"],
         "issue_count": 0,
         "candidate_count": len(candidates),
-        "duplicates_removed": dupes,
+        "duplicates_removed": duplicate_count,
         "candidates": candidates,
     }
     exports = ROOT / "exports"
     exports.mkdir(exist_ok=True)
     out_path = exports / "fybroc_rev04_pricing.json"
-    out_path.write_text(json.dumps(out, indent=2, default=str), encoding="utf-8")
+    out_path.write_text(json.dumps(compilation, indent=2, default=str), encoding="utf-8")
 
-    by_comp: dict[str, int] = {}
-    for c in candidates:
-        by_comp[c["component_code"]] = by_comp.get(c["component_code"], 0) + 1
+    counts_by_component: dict[str, int] = {}
+    for candidate in candidates:
+        counts_by_component[candidate["component_code"]] = counts_by_component.get(candidate["component_code"], 0) + 1
     print(f"\nWrote {out_path}")
-    print(f"  candidates: {len(candidates)}  duplicates_removed: {dupes}")
-    print(f"  by component: {by_comp}")
+    print(f"  candidates: {len(candidates)}  duplicates_removed: {duplicate_count}")
+    print(f"  by component: {counts_by_component}")
 
 
 if __name__ == "__main__":

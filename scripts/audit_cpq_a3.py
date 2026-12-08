@@ -1,5 +1,15 @@
-"""CPQ Adjustment A3 audit - C/F forces review + explicit unresolved list. Self-cleaning.
+"""Purpose: Audit CPQ Adjustment A3: C/F (call-for-price) lines and customization requests force
+review and are listed as unresolved items.
+Source / inputs: the live v2 API (quotes, lines, customizations, unresolved
+endpoints under /api/v2); creates its own temporary quotes.
+Outputs / side effects: writes temporary quote.QuoteHeader / quote.QuoteLine /
+quote.QuoteLineCustomization rows through the API, then deletes them directly in
+SQL Server (PumpConfiguratorDB) at the end (self-cleaning).
+Run: (API on 127.0.0.1:8080) uv run python scripts/audit_cpq_a3.py [--base http://127.0.0.1:8080]
+Exit code: 0 iff every check passes, otherwise 1.
 
+
+Checks that:
   1. A quote with a Dean (partial/call_for_price) line reports requires_review=True
      and lists the C/F line as an unresolved 'pricing' item (never priced/$0).
   2. A customization request appears as an unresolved 'customization' item.
@@ -8,108 +18,108 @@
 import json, sys, urllib.error, urllib.request, uuid
 import pyodbc
 
-_base = "http://127.0.0.1:8080"
-for i, a in enumerate(sys.argv):
-    if a == "--base" and i + 1 < len(sys.argv):
-        _base = sys.argv[i + 1]
-BASE = _base.rstrip("/") + "/api/v2"
-CONN = ("DRIVER={ODBC Driver 18 for SQL Server};SERVER=localhost;"
+_base_url = "http://127.0.0.1:8080"
+for i, argument in enumerate(sys.argv):
+    if argument == "--base" and i + 1 < len(sys.argv):
+        _base_url = sys.argv[i + 1]
+API_BASE_URL = _base_url.rstrip("/") + "/api/v2"
+CONNECTION_STRING = ("DRIVER={ODBC Driver 18 for SQL Server};SERVER=localhost;"
         "DATABASE=PumpConfiguratorDB;Trusted_Connection=yes;Encrypt=yes;TrustServerCertificate=yes;")
-RUN = uuid.uuid4().hex[:10]
-COMPANY = f"A3 Co {RUN}"
+RUN_ID = uuid.uuid4().hex[:10]
+COMPANY_NAME = f"A3 Co {RUN_ID}"
 
 
-def call(method, path, *, body=None):
+def call_api(method, path, *, body=None):
     data = json.dumps(body).encode() if body is not None else None
-    req = urllib.request.Request(BASE + path, data=data, method=method)
-    req.add_header("Content-Type", "application/json")
+    request = urllib.request.Request(API_BASE_URL + path, data=data, method=method)
+    request.add_header("Content-Type", "application/json")
     try:
-        with urllib.request.urlopen(req, timeout=60) as r:
-            raw = r.read().decode()
-            return r.status, (json.loads(raw) if raw.strip() else None)
-    except urllib.error.HTTPError as e:
-        raw = e.read().decode()
-        return e.code, (json.loads(raw) if raw.strip() else None)
+        with urllib.request.urlopen(request, timeout=60) as response:
+            raw_body = response.read().decode()
+            return response.status, (json.loads(raw_body) if raw_body.strip() else None)
+    except urllib.error.HTTPError as error:
+        raw_body = error.read().decode()
+        return error.code, (json.loads(raw_body) if raw_body.strip() else None)
 
 
-results = []
-def ok(name, cond, detail=""):
-    results.append((name, bool(cond)))
-    print(("PASS" if cond else "FAIL"), name, "-", detail)
+check_results = []
+def check(name, condition, detail=""):
+    check_results.append((name, bool(condition)))
+    print(("PASS" if condition else "FAIL"), name, "-", detail)
 
 
-def std_sel(family, series):
-    _, r = call("POST", f"/families/{family}/configurations/resolve-state",
+def get_standard_selections(family, series):
+    _, response = call_api("POST", f"/families/{family}/configurations/resolve-state",
                 body={"series": series, "selections": {}})
-    return r.get("selections", {})
+    return response.get("selections", {})
 
 
-def make_quote(family, series):
-    _, q = call("POST", f"/families/{family}/quotes",
+def create_quote_with_line(family, series):
+    _, quote = call_api("POST", f"/families/{family}/quotes",
                 body={"site_code": "TEL" if family == "FYBROC" else "IND",
-                      "customer_name": COMPANY, "created_by": RUN})
-    qid = q["quote_header_id"]
-    sel = std_sel(family, series)
-    _, line = call("POST", f"/families/{family}/quotes/{qid}/lines",
-                   body={"series": series, "selections": {"SERIES": series, **sel},
-                         "quantity": 1, "requested_by": RUN})
-    return qid, line
+                      "customer_name": COMPANY_NAME, "created_by": RUN_ID})
+    quote_header_id = quote["quote_header_id"]
+    selections = get_standard_selections(family, series)
+    _, line = call_api("POST", f"/families/{family}/quotes/{quote_header_id}/lines",
+                   body={"series": series, "selections": {"SERIES": series, **selections},
+                         "quantity": 1, "requested_by": RUN_ID})
+    return quote_header_id, line
 
 
 def main():
     # Dean quote -> at least a partial (C/F) line.
-    dq, dline = make_quote("DEAN", "RA3146")
-    lid = dline.get("quote_line_id")
-    _, unr = call("GET", f"/families/DEAN/quotes/{dq}/unresolved")
-    ok("dean quote requires review", unr and unr.get("requires_review") is True,
-       f"count={unr.get('unresolved_count')}")
-    pricing_items = [i for i in unr["items"] if i["kind"] == "pricing"]
-    ok("C/F line listed as unresolved pricing item", len(pricing_items) >= 1,
-       f"{[ (i['pricing_status']) for i in pricing_items]}")
-    ok("C/F line not treated as found", all(i["pricing_status"] != "found" for i in pricing_items))
+    dean_quote_id, dean_line = create_quote_with_line("DEAN", "RA3146")
+    line_id = dean_line.get("quote_line_id")
+    _, unresolved = call_api("GET", f"/families/DEAN/quotes/{dean_quote_id}/unresolved")
+    check("dean quote requires review", unresolved and unresolved.get("requires_review") is True,
+       f"count={unresolved.get('unresolved_count')}")
+    pricing_items = [item for item in unresolved["items"] if item["kind"] == "pricing"]
+    check("C/F line listed as unresolved pricing item", len(pricing_items) >= 1,
+       f"{[ (item['pricing_status']) for item in pricing_items]}")
+    check("C/F line not treated as found", all(item["pricing_status"] != "found" for item in pricing_items))
 
     # Add a customization -> appears as unresolved 'customization'.
-    call("POST", f"/families/DEAN/quotes/{dq}/lines/{lid}/customizations",
+    call_api("POST", f"/families/DEAN/quotes/{dean_quote_id}/lines/{line_id}/customizations",
          body={"grouping": "WET_END", "requested_change": "Custom casing coating"})
-    _, unr2 = call("GET", f"/families/DEAN/quotes/{dq}/unresolved")
-    cust_items = [i for i in unr2["items"] if i["kind"] == "customization"]
-    ok("customization listed as unresolved item", len(cust_items) == 1,
-       f"n={len(cust_items)}")
-    ok("unresolved count grew by the customization",
-       unr2["unresolved_count"] == unr["unresolved_count"] + 1,
-       f"{unr['unresolved_count']} -> {unr2['unresolved_count']}")
+    _, unresolved_after_customization = call_api("GET", f"/families/DEAN/quotes/{dean_quote_id}/unresolved")
+    customization_items = [item for item in unresolved_after_customization["items"] if item["kind"] == "customization"]
+    check("customization listed as unresolved item", len(customization_items) == 1,
+       f"n={len(customization_items)}")
+    check("unresolved count grew by the customization",
+       unresolved_after_customization["unresolved_count"] == unresolved["unresolved_count"] + 1,
+       f"{unresolved['unresolved_count']} -> {unresolved_after_customization['unresolved_count']}")
 
     # Fybroc found line, no customs -> depends on pricing; assert the shape is honest:
     # requires_review reflects whether any line is non-found.
-    fq, fline = make_quote("FYBROC", "1500")
-    _, funr = call("GET", f"/families/FYBROC/quotes/{fq}/unresolved")
-    fstatus = fline.get("pricing_status")
-    if fstatus == "found":
-        ok("fully-found Fybroc quote requires_review=False", funr.get("requires_review") is False,
-           f"status={fstatus} count={funr.get('unresolved_count')}")
+    fybroc_quote_id, fybroc_line = create_quote_with_line("FYBROC", "1500")
+    _, fybroc_unresolved = call_api("GET", f"/families/FYBROC/quotes/{fybroc_quote_id}/unresolved")
+    fybroc_status = fybroc_line.get("pricing_status")
+    if fybroc_status == "found":
+        check("fully-found Fybroc quote requires_review=False", fybroc_unresolved.get("requires_review") is False,
+           f"status={fybroc_status} count={fybroc_unresolved.get('unresolved_count')}")
     else:
-        ok("non-found Fybroc quote requires_review=True", funr.get("requires_review") is True,
-           f"status={fstatus} (line not fully found; honest)")
+        check("non-found Fybroc quote requires_review=True", fybroc_unresolved.get("requires_review") is True,
+           f"status={fybroc_status} (line not fully found; honest)")
 
-    cleanup([dq, fq])
-    passed = sum(1 for _, c in results if c)
-    print(f"\nCPQ A3 AUDIT: {passed}/{len(results)} checks passed")
-    return 0 if passed == len(results) else 1
+    delete_quotes([dean_quote_id, fybroc_quote_id])
+    passed_count = sum(1 for _, is_passed in check_results if is_passed)
+    print(f"\nCPQ A3 AUDIT: {passed_count}/{len(check_results)} checks passed")
+    return 0 if passed_count == len(check_results) else 1
 
 
-def cleanup(qids):
-    c = pyodbc.connect(CONN, autocommit=True)
+def delete_quotes(quote_header_ids):
+    connection = pyodbc.connect(CONNECTION_STRING, autocommit=True)
     try:
-        cur = c.cursor()
-        for qid in qids:
-            if qid is None:
+        cursor = connection.cursor()
+        for quote_header_id in quote_header_ids:
+            if quote_header_id is None:
                 continue
-            cur.execute("DELETE FROM quote.QuoteLineCustomization WHERE QuoteLineId IN "
-                        "(SELECT QuoteLineId FROM quote.QuoteLine WHERE QuoteHeaderId = ?)", qid)
-            cur.execute("DELETE FROM quote.QuoteLine WHERE QuoteHeaderId = ?", qid)
-            cur.execute("DELETE FROM quote.QuoteHeader WHERE QuoteHeaderId = ?", qid)
+            cursor.execute("DELETE FROM quote.QuoteLineCustomization WHERE QuoteLineId IN "
+                        "(SELECT QuoteLineId FROM quote.QuoteLine WHERE QuoteHeaderId = ?)", quote_header_id)
+            cursor.execute("DELETE FROM quote.QuoteLine WHERE QuoteHeaderId = ?", quote_header_id)
+            cursor.execute("DELETE FROM quote.QuoteHeader WHERE QuoteHeaderId = ?", quote_header_id)
     finally:
-        c.close()
+        connection.close()
 
 
 if __name__ == "__main__":

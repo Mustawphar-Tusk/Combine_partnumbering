@@ -1,5 +1,30 @@
 """F120.3 - Fybroc Rev0.3 Constraint Model Compiler.
 
+Purpose: compile the Fybroc combination matrix, constraint index and feasible
+constraint lookup tables (plus the '1500 Pricing' n/a exclusions) from the
+authoritative workbook into FYBROC_CONSTRAINT_MODEL.json / .txt evidence files.
+This module is also imported as a library: scripts/compile_fybroc_rev04_constraint_diff.py
+reuses its compile_* functions, so its top-level names must not change.
+
+Source / inputs:
+  workbooks/Fybroc/Fybroc Configuration Rev0.4.xlsx  (read-only; sheets
+  Constraints, Constraint Index, Feasible Constraints, 1500 Pricing)
+  (Rev0.4 SUPERSEDES Rev0.3 as the authoritative constraint source — 2026-08-26.
+   The Constraints / Constraint Index / Feasible Constraints sheets are
+   byte-identical between Rev0.3 and Rev0.4, verified by
+   docs/evidence/REV04_CONSTRAINTS/REV04_vs_REV03_CONSTRAINT_DIFF.md.)
+  Also runs `git rev-parse HEAD` / `git status --porcelain` to stamp the output.
+
+Outputs / side effects:
+  docs/evidence/F120/FYBROC_CONSTRAINT_MODEL.{json,txt}  (or --evidence-dir)
+  Prints a JSON summary of counts to stdout. No workbook is opened in write
+  mode and nothing is written back to it. No database access.
+
+Run:
+    uv run python scripts/compile_fybroc_constraint_model.py [--repo-root PATH] [--evidence-dir PATH]
+
+Exit code: 0 on success (an unhandled error raises a non-zero exit).
+
 Roadmap anchor
 --------------
 docs/PROJECT_MASTER_ROADMAP.md, Section 6, Milestone F120
@@ -31,18 +56,6 @@ Two distinct structures are compiled here:
 FYBROC_CONSTRAINT_MODEL.json is the output consumed by:
   - compile_fybroc_impellertrim_dependency_diff.py  (F120.5c)
   - future FYBROC_CONSTRAINT_DIFF, FYBROC_DEPENDENCY_DIFF steps
-
-No workbook is opened in write mode. Nothing is written back.
-
-Inputs:
-  workbooks/Fybroc/Fybroc Configuration Rev0.4.xlsx  (read-only)
-  (Rev0.4 SUPERSEDES Rev0.3 as the authoritative constraint source — 2026-08-26.
-   The Constraints / Constraint Index / Feasible Constraints sheets are
-   byte-identical between Rev0.3 and Rev0.4, verified by
-   docs/evidence/REV04_CONSTRAINTS/REV04_vs_REV03_CONSTRAINT_DIFF.md.)
-
-Outputs:
-  docs/evidence/F120/FYBROC_CONSTRAINT_MODEL.{json,txt}
 """
 
 from __future__ import annotations
@@ -56,10 +69,10 @@ from typing import Any
 
 try:
     import openpyxl
-except ImportError as exc:
+except ImportError as import_error:
     raise SystemExit(
         "openpyxl is required - run with the project's own .venv interpreter."
-    ) from exc
+    ) from import_error
 
 STEP = "F120.3"
 ROADMAP_VERSION = "1.0"
@@ -101,6 +114,7 @@ FC_ANCHOR_SCAN_LAST_ROW = 60
 
 
 def git_info(repo_root: Path) -> tuple[str, bool]:
+    """Return (HEAD commit hash, is_working_tree_clean); ("unknown", False) if git fails."""
     try:
         commit = subprocess.run(
             ["git", "rev-parse", "HEAD"], cwd=repo_root, capture_output=True,
@@ -115,72 +129,73 @@ def git_info(repo_root: Path) -> tuple[str, bool]:
         return "unknown", False
 
 
-def _str(v: Any) -> str | None:
-    if v is None:
+def _str(value: Any) -> str | None:
+    """Return the stripped text of a cell value, or None when empty."""
+    if value is None:
         return None
-    s = str(v).strip()
-    return s if s else None
+    stripped_text = str(value).strip()
+    return stripped_text if stripped_text else None
 
 
 # ---------------------------------------------------------------------------
 # Section 1 – Combination Matrix
 # ---------------------------------------------------------------------------
 
-def compile_combination_matrix(ws_constraints) -> dict[str, Any]:
+def compile_combination_matrix(constraints_worksheet) -> dict[str, Any]:
     """Compile the 34-field pairwise combination grid from the Constraints sheet."""
 
     # Read series column headers (row 5, cols 6-13)
     series_codes = []
-    for c in range(COL_SERIES_START, COL_SERIES_END + 1):
-        v = _str(ws_constraints.cell(row=CONSTRAINTS_HEADER_ROW, column=c).value)
-        if v:
-            series_codes.append(v)
+    for column_number in range(COL_SERIES_START, COL_SERIES_END + 1):
+        value = _str(constraints_worksheet.cell(row=CONSTRAINTS_HEADER_ROW, column=column_number).value)
+        if value:
+            series_codes.append(value)
 
     # Read size codes from first data row (row 6), cols 47+
     size_codes = []
-    for c in range(COL_SIZES_START, ws_constraints.max_column + 1):
-        v = ws_constraints.cell(row=CONSTRAINTS_DATA_START, column=c).value
-        if v is None:
+    for column_number in range(COL_SIZES_START, constraints_worksheet.max_column + 1):
+        value = constraints_worksheet.cell(row=CONSTRAINTS_DATA_START, column=column_number).value
+        if value is None:
             break
-        s = str(v).strip()
-        if s and s != "#VALUE!":
-            size_codes.append(s)
+        stripped_text = str(value).strip()
+        if stripped_text and stripped_text != "#VALUE!":
+            size_codes.append(stripped_text)
 
     # Build per-field size applicability map: for each field row,
     # which Alt_Size codes does this field apply to?
     # Each cell in cols 47+ tells us the size code if that field applies to it.
     # The size code in each column is constant (read from row 6 as the reference row).
     # For each field row, the cell value is the size code if applicable, or blank/#VALUE!.
-    size_col_map: dict[int, str] = {}  # col -> size_code (from row 6)
+    size_code_by_column: dict[int, str] = {}  # col -> size_code (from row 6)
     for i, size in enumerate(size_codes):
-        size_col_map[COL_SIZES_START + i] = size
+        size_code_by_column[COL_SIZES_START + i] = size
 
     rows = []
-    for r in range(CONSTRAINTS_DATA_START, CONSTRAINTS_DATA_END + 1):
-        field = _str(ws_constraints.cell(row=r, column=COL_FIELD).value)
+    for row_number in range(CONSTRAINTS_DATA_START, CONSTRAINTS_DATA_END + 1):
+        field = _str(constraints_worksheet.cell(row=row_number, column=COL_FIELD).value)
         if not field:
             continue
 
-        list1 = _str(ws_constraints.cell(row=r, column=COL_LIST1).value)
-        list2 = _str(ws_constraints.cell(row=r, column=COL_LIST2).value)
+        list1 = _str(constraints_worksheet.cell(row=row_number, column=COL_LIST1).value)
+        list2 = _str(constraints_worksheet.cell(row=row_number, column=COL_LIST2).value)
 
         # Per-series verdicts
         series_verdicts: dict[str, str] = {}
         for i, series in enumerate(series_codes):
-            v = _str(ws_constraints.cell(row=r, column=COL_SERIES_START + i).value)
-            series_verdicts[series] = v or ""
+            value = _str(constraints_worksheet.cell(row=row_number, column=COL_SERIES_START + i).value)
+            series_verdicts[series] = value or ""
 
-        any_yes = _str(ws_constraints.cell(row=r, column=COL_ANY_YES).value)
-        all_no = _str(ws_constraints.cell(row=r, column=COL_ALL_NO).value)
-        ignore = _str(ws_constraints.cell(row=r, column=COL_IGNORE).value)
-        combination = _str(ws_constraints.cell(row=r, column=COL_COMBINATION).value)
-        answer = _str(ws_constraints.cell(row=r, column=COL_ANSWER).value)
+        any_yes = _str(constraints_worksheet.cell(row=row_number, column=COL_ANY_YES).value)
+        all_no = _str(constraints_worksheet.cell(row=row_number, column=COL_ALL_NO).value)
+        ignore = _str(constraints_worksheet.cell(row=row_number, column=COL_IGNORE).value)
+        combination = _str(constraints_worksheet.cell(row=row_number, column=COL_COMBINATION).value)
+        answer = _str(constraints_worksheet.cell(row=row_number, column=COL_ANSWER).value)
 
         # Applicable sizes: cells in cols 47+ where the cell value is not None/#VALUE!
         applicable_sizes = []
-        for col, size_code in size_col_map.items():
-            v = ws_constraints.cell(row=r, column=col).value
-            if v is not None and str(v).strip() not in ("#VALUE!", ""):
+        for col, size_code in size_code_by_column.items():
+            value = constraints_worksheet.cell(row=row_number, column=col).value
+            if value is not None and str(value).strip() not in ("#VALUE!", ""):
                 applicable_sizes.append(size_code)
 
         rows.append({
@@ -208,30 +223,30 @@ def compile_combination_matrix(ws_constraints) -> dict[str, Any]:
 # Section 2 – Constraint Index
 # ---------------------------------------------------------------------------
 
-def compile_constraint_index(ws_ci) -> list[dict[str, Any]]:
+def compile_constraint_index(constraint_index_worksheet) -> list[dict[str, Any]]:
     """Compile the named constraint entries from the Constraint Index sheet."""
     # Tables confirmed as 5500-series-only from engineering review of workbook descriptions
     SERIES_5500_ONLY = {"ConstraintTable3", "ConstraintTable6", "ConstraintTable13"}
 
     entries = []
-    for r in range(CI_DATA_START, ws_ci.max_row + 1):
-        opt1 = _str(ws_ci.cell(row=r, column=CI_COL_OPT1).value)
-        opt2 = _str(ws_ci.cell(row=r, column=CI_COL_OPT2).value)
-        opt3 = _str(ws_ci.cell(row=r, column=CI_COL_OPT3).value)
-        table_name = _str(ws_ci.cell(row=r, column=CI_COL_TABLE).value)
-        description = _str(ws_ci.cell(row=r, column=CI_COL_DESC).value)
+    for row_number in range(CI_DATA_START, constraint_index_worksheet.max_row + 1):
+        option1 = _str(constraint_index_worksheet.cell(row=row_number, column=CI_COL_OPT1).value)
+        option2 = _str(constraint_index_worksheet.cell(row=row_number, column=CI_COL_OPT2).value)
+        option3 = _str(constraint_index_worksheet.cell(row=row_number, column=CI_COL_OPT3).value)
+        table_name = _str(constraint_index_worksheet.cell(row=row_number, column=CI_COL_TABLE).value)
+        description = _str(constraint_index_worksheet.cell(row=row_number, column=CI_COL_DESC).value)
 
         # Skip blank rows and the Combine Variables section header/rows
-        if not opt1 and not opt2 and not opt3 and not table_name and not description:
+        if not option1 and not option2 and not option3 and not table_name and not description:
             continue
         # Stop at the Combine Variables section (row 46 onwards)
-        if opt1 and opt1.lower() == "combine variables":
+        if option1 and option1.lower() == "combine variables":
             break
 
         entries.append({
-            "option1": opt1,
-            "option2": opt2,
-            "option3": opt3,
+            "option1": option1,
+            "option2": option2,
+            "option3": option3,
             "table_name": table_name,
             "description": description,
             "series_applicability": (
@@ -246,7 +261,7 @@ def compile_constraint_index(ws_ci) -> list[dict[str, Any]]:
 # Section 3 – Feasible Constraints (lookup tables)
 # ---------------------------------------------------------------------------
 
-def compile_feasible_constraints(ws_fc) -> dict[str, dict[str, Any]]:
+def compile_feasible_constraints(feasible_worksheet) -> dict[str, dict[str, Any]]:
     """
     Compile ALL ConstraintTable blocks from the Feasible Constraints sheet.
 
@@ -268,22 +283,22 @@ def compile_feasible_constraints(ws_fc) -> dict[str, dict[str, Any]]:
     # All anchors live in the top rows (verified rows 4-37); scanning a bounded
     # band with bulk iter_rows keeps this fast on the large sheet.
     anchors: list[tuple[int, int, str]] = []
-    anchor_scan_last_row = min(ws_fc.max_row, FC_ANCHOR_SCAN_LAST_ROW)
-    for row_cells in ws_fc.iter_rows(
+    anchor_scan_last_row = min(feasible_worksheet.max_row, FC_ANCHOR_SCAN_LAST_ROW)
+    for row_cells in feasible_worksheet.iter_rows(
         min_row=1, max_row=anchor_scan_last_row, values_only=False
     ):
         for cell in row_cells:
-            v = _str(cell.value)
-            if v and v.startswith("ConstraintTable"):
-                anchors.append((cell.row, cell.column, v))
+            value = _str(cell.value)
+            if value and value.startswith("ConstraintTable"):
+                anchors.append((cell.row, cell.column, value))
 
     # Index anchors by their starting column so we can find the next stacked
     # table below within the same column band.
     anchors_by_col: dict[int, list[int]] = {}
-    for (r, c, _name) in anchors:
-        anchors_by_col.setdefault(c, []).append(r)
-    for c in anchors_by_col:
-        anchors_by_col[c].sort()
+    for (row_number, column_number, _name) in anchors:
+        anchors_by_col.setdefault(column_number, []).append(row_number)
+    for column_number in anchors_by_col:
+        anchors_by_col[column_number].sort()
 
     tables: dict[str, dict[str, Any]] = {}
 
@@ -293,39 +308,39 @@ def compile_feasible_constraints(ws_fc) -> dict[str, dict[str, Any]]:
 
         # Contiguous header columns starting at the anchor column.
         headers = []
-        for c in range(start_col, ws_fc.max_column + 1):
-            h = _str(ws_fc.cell(row=header_row, column=c).value)
-            if h:
-                headers.append((c, h))
+        for column_number in range(start_col, feasible_worksheet.max_column + 1):
+            header_name = _str(feasible_worksheet.cell(row=header_row, column=column_number).value)
+            if header_name:
+                headers.append((column_number, header_name))
             else:
                 break  # headers are contiguous
 
         if not headers:
             continue
 
-        header_cols = [c for c, _ in headers]
-        header_names = [h for _, h in headers]
+        header_cols = [column_number for column_number, _ in headers]
+        header_names = [header_name for _, header_name in headers]
 
         # Lower bound for this table's data: the next stacked anchor in the
         # same starting column (its anchor row), else the sheet end.
         same_col_anchor_rows = anchors_by_col.get(start_col, [])
-        next_anchor_rows = [ar for ar in same_col_anchor_rows if ar > anchor_row]
-        row_limit = (next_anchor_rows[0] - 1) if next_anchor_rows else ws_fc.max_row
+        next_anchor_rows = [stacked_anchor_row for stacked_anchor_row in same_col_anchor_rows if stacked_anchor_row > anchor_row]
+        row_limit = (next_anchor_rows[0] - 1) if next_anchor_rows else feasible_worksheet.max_row
 
         # Read data rows (bulk) until a fully-blank row across this table's
         # columns or the row_limit. header_cols are contiguous from start_col.
-        min_c, max_c = header_cols[0], header_cols[-1]
-        offset = min_c  # map absolute col -> tuple index
+        first_column, last_column = header_cols[0], header_cols[-1]
+        offset = first_column  # map absolute col -> tuple index
         data_rows = []
-        for row_tuple in ws_fc.iter_rows(
+        for row_tuple in feasible_worksheet.iter_rows(
             min_row=data_start, max_row=row_limit,
-            min_col=min_c, max_col=max_c, values_only=True,
+            min_col=first_column, max_col=last_column, values_only=True,
         ):
-            row_vals = [_str(row_tuple[c - offset]) for c in header_cols]
-            if all(v is None for v in row_vals):
+            row_values = [_str(row_tuple[column_number - offset]) for column_number in header_cols]
+            if all(value is None for value in row_values):
                 break
-            if any(v is not None for v in row_vals):
-                data_rows.append(dict(zip(header_names, row_vals)))
+            if any(value is not None for value in row_values):
+                data_rows.append(dict(zip(header_names, row_values)))
 
         tables[table_name] = {
             "start_col": start_col,
@@ -349,7 +364,7 @@ PRICING_LAST_ROW = 119          # longest single-option block (base + material)
 PRICING_LAST_COL = 80           # CB, end of the Flange Type block
 
 
-def compile_pricing_na_exclusions(ws_p) -> list[dict[str, Any]]:
+def compile_pricing_na_exclusions(pricing_worksheet) -> list[dict[str, Any]]:
     """Turn every 'n/a' price in a '1500 Pricing' (Alt Size, <option>, Price)
     block into a NOT-ALLOWED (Alt Size x option) constraint for series 1500.
 
@@ -359,33 +374,33 @@ def compile_pricing_na_exclusions(ws_p) -> list[dict[str, Any]]:
     'PricingNA_1500_<Field>', loaded like any Feasible Constraints table.
     Values use the selectable vocabulary ('_' -> ' ').
     """
-    rows = [r for r in ws_p.iter_rows(min_row=1, max_row=PRICING_LAST_ROW,
-                                      max_col=PRICING_LAST_COL, values_only=True)]
-    hdr = rows[PRICING_HEADER_ROW - 1]
-    by_label: dict[str, list[dict[str, str]]] = {}
-    for c in range(len(hdr) - 2):
-        if _str(hdr[c]) != "Alt Size" or _str(hdr[c + 2]) not in ("Price", "Adder"):
+    rows = [row for row in pricing_worksheet.iter_rows(min_row=1, max_row=PRICING_LAST_ROW,
+                                                       max_col=PRICING_LAST_COL, values_only=True)]
+    header_cells = rows[PRICING_HEADER_ROW - 1]
+    rows_by_label: dict[str, list[dict[str, str]]] = {}
+    for column_number in range(len(header_cells) - 2):
+        if _str(header_cells[column_number]) != "Alt Size" or _str(header_cells[column_number + 2]) not in ("Price", "Adder"):
             continue
-        label = _str(hdr[c + 1])
+        label = _str(header_cells[column_number + 1])
         if not label:
             continue
-        for r in rows[PRICING_DATA_START - 1:]:
-            size, opt, price = _str(r[c]), _str(r[c + 1]), _str(r[c + 2])
-            if size and opt and price and price.lower() in ("n/a", "na"):
-                by_label.setdefault(label, []).append({
-                    "Alt Size": size, label: opt.replace("_", " "),
+        for row in rows[PRICING_DATA_START - 1:]:
+            size, option_value, price = _str(row[column_number]), _str(row[column_number + 1]), _str(row[column_number + 2])
+            if size and option_value and price and price.lower() in ("n/a", "na"):
+                rows_by_label.setdefault(label, []).append({
+                    "Alt Size": size, label: option_value.replace("_", " "),
                     "Allowed?": "Not Allowed"})
     entries = []
-    for label, data in sorted(by_label.items()):
-        name = "PricingNA_1500_" + label.replace(" ", "")
+    for label, label_rows in sorted(rows_by_label.items()):
+        constraint_table_name = "PricingNA_1500_" + label.replace(" ", "")
         entries.append({
             "option1": "Alt Size", "option2": label, "option3": None,
-            "table_name": name,
+            "table_name": constraint_table_name,
             "description": f"Rev0.4 '1500 Pricing': {label} price is n/a for these "
                            f"sizes (cannot be combined).",
             "series_applicability": "1500_ONLY",
             "resolved_table": {"headers": ["Alt Size", label, "Allowed?"],
-                               "row_count": len(data), "rows": data},
+                               "row_count": len(label_rows), "rows": label_rows},
         })
     return entries
 
@@ -395,24 +410,25 @@ def compile_pricing_na_exclusions(ws_p) -> list[dict[str, Any]]:
 # ---------------------------------------------------------------------------
 
 def build_model(repo_root: Path) -> dict[str, Any]:
+    """Compile all sections from the workbook and return the full constraint model."""
     commit, clean = git_info(repo_root)
 
-    wb = openpyxl.load_workbook(
+    workbook = openpyxl.load_workbook(
         str(repo_root / WORKBOOK_REL), read_only=True, data_only=True
     )
 
-    combination_matrix = compile_combination_matrix(wb["Constraints"])
-    constraint_index = compile_constraint_index(wb["Constraint Index"])
-    feasible_tables = compile_feasible_constraints(wb["Feasible Constraints"])
-    pricing_na = compile_pricing_na_exclusions(wb["1500 Pricing"])
+    combination_matrix = compile_combination_matrix(workbook["Constraints"])
+    constraint_index = compile_constraint_index(workbook["Constraint Index"])
+    feasible_tables = compile_feasible_constraints(workbook["Feasible Constraints"])
+    pricing_na = compile_pricing_na_exclusions(workbook["1500 Pricing"])
 
-    wb.close()
+    workbook.close()
 
     # Resolve: attach feasible table data to each constraint index entry
     for entry in constraint_index:
-        tname = entry.get("table_name")
-        if tname and tname in feasible_tables:
-            entry["resolved_table"] = feasible_tables[tname]
+        table_label = entry.get("table_name")
+        if table_label and table_label in feasible_tables:
+            entry["resolved_table"] = feasible_tables[table_label]
     constraint_index.extend(pricing_na)
 
     return {
@@ -425,8 +441,8 @@ def build_model(repo_root: Path) -> dict[str, Any]:
         "combination_matrix": combination_matrix,
         "constraint_index": constraint_index,
         "feasible_tables": {
-            name: {"headers": t["headers"], "row_count": t["row_count"]}
-            for name, t in feasible_tables.items()
+            constraint_table_name: {"headers": table["headers"], "row_count": table["row_count"]}
+            for constraint_table_name, table in feasible_tables.items()
         },
     }
 
@@ -436,51 +452,53 @@ def build_model(repo_root: Path) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 def _banner(title: str) -> str:
+    """Return the title framed by 140-character '=' rule lines (CRLF line endings)."""
     line = "=" * 140
     return f"{line}\r\n{title}\r\n{line}\r\n\r\n"
 
 
 def write_outputs(evidence_dir: Path, result: dict[str, Any]) -> None:
+    """Write FYBROC_CONSTRAINT_MODEL.json and the human-readable .txt summary."""
     payload = {"artifact": "FYBROC_CONSTRAINT_MODEL", **result}
     (evidence_dir / "FYBROC_CONSTRAINT_MODEL.json").write_text(
         json.dumps(payload, indent=2, ensure_ascii=False, default=str),
         encoding="utf-8",
     )
 
-    cm = result["combination_matrix"]
-    ci = result["constraint_index"]
-    ft = result["feasible_tables"]
+    matrix = result["combination_matrix"]
+    constraint_entries = result["constraint_index"]
+    feasible_summaries = result["feasible_tables"]
 
     lines = [_banner("F120.3 - FYBROC CONSTRAINT MODEL (Combination Matrix + Constraint Index + Feasible Tables)")]
     lines.append(
         f"Git commit  : {result['git_commit']}\r\n"
         f"Git clean   : {result['git_working_tree_clean']}\r\n\r\n"
-        f"Series codes       : {', '.join(cm['series_codes'])}\r\n"
-        f"Distinct sizes     : {len(cm['size_codes'])}\r\n"
-        f"Combination fields : {cm['field_count']}\r\n"
-        f"Constraint index   : {len(ci)} entries\r\n"
-        f"Feasible tables    : {len(ft)} tables\r\n\r\n"
+        f"Series codes       : {', '.join(matrix['series_codes'])}\r\n"
+        f"Distinct sizes     : {len(matrix['size_codes'])}\r\n"
+        f"Combination fields : {matrix['field_count']}\r\n"
+        f"Constraint index   : {len(constraint_entries)} entries\r\n"
+        f"Feasible tables    : {len(feasible_summaries)} tables\r\n\r\n"
     )
 
     # Combination matrix summary
     lines.append(_banner("COMBINATION MATRIX"))
-    for row in cm["rows"]:
-        combo = row["combination_verdict"] or "—"
-        ans = f"  -> {row['answer_ref']}" if row["answer_ref"] else ""
+    for row in matrix["rows"]:
+        verdict = row["combination_verdict"] or "—"
+        answer_suffix = f"  -> {row['answer_ref']}" if row["answer_ref"] else ""
         lines.append(
             f"  {row['field']:<35} list1={row['list1'] or '—':<30} list2={row['list2'] or '—':<30} "
-            f"combination={combo}{ans}\r\n"
+            f"combination={verdict}{answer_suffix}\r\n"
         )
     lines.append("\r\n")
 
     # Constraint index
     lines.append(_banner("CONSTRAINT INDEX"))
-    for entry in ci:
-        tname = entry.get("table_name") or "NO TABLE (series-derived)"
-        rt = entry.get("resolved_table")
-        resolved = f"  [{rt['row_count']} rows]" if rt else "  [NOT RESOLVED]"
+    for entry in constraint_entries:
+        table_label = entry.get("table_name") or "NO TABLE (series-derived)"
+        resolved_table = entry.get("resolved_table")
+        resolved = f"  [{resolved_table['row_count']} rows]" if resolved_table else "  [NOT RESOLVED]"
         lines.append(
-            f"  {tname:<25} {entry['option1'] or '—'} x {entry['option2'] or '—'}"
+            f"  {table_label:<25} {entry['option1'] or '—'} x {entry['option2'] or '—'}"
             f"{' x ' + entry['option3'] if entry['option3'] else ''}"
             f"{resolved}\r\n"
             f"    {entry['description'] or ''}\r\n\r\n"
@@ -488,9 +506,9 @@ def write_outputs(evidence_dir: Path, result: dict[str, Any]) -> None:
 
     # Feasible tables summary
     lines.append(_banner("FEASIBLE CONSTRAINT TABLES"))
-    for tname, info in ft.items():
+    for table_label, table_summary in feasible_summaries.items():
         lines.append(
-            f"  {tname:<25} headers={info['headers']}  rows={info['row_count']}\r\n"
+            f"  {table_label:<25} headers={table_summary['headers']}  rows={table_summary['row_count']}\r\n"
         )
 
     (evidence_dir / "FYBROC_CONSTRAINT_MODEL.txt").write_text(
@@ -518,21 +536,21 @@ def main() -> int:
     result = build_model(repo_root)
     write_outputs(evidence_dir, result)
 
-    cm = result["combination_matrix"]
-    ci = result["constraint_index"]
-    ft = result["feasible_tables"]
-    resolved = sum(1 for e in ci if e.get("resolved_table"))
+    matrix = result["combination_matrix"]
+    constraint_entries = result["constraint_index"]
+    feasible_summaries = result["feasible_tables"]
+    resolved = sum(1 for index_entry in constraint_entries if index_entry.get("resolved_table"))
 
     print(json.dumps({
         "step": STEP,
         "output_dir": str(evidence_dir),
-        "combination_fields": cm["field_count"],
-        "size_codes": len(cm["size_codes"]),
-        "constraint_index_entries": len(ci),
-        "feasible_tables": len(ft),
+        "combination_fields": matrix["field_count"],
+        "size_codes": len(matrix["size_codes"]),
+        "constraint_index_entries": len(constraint_entries),
+        "feasible_tables": len(feasible_summaries),
         "resolved_index_entries": resolved,
         "feasible_table_row_counts": {
-            name: info["row_count"] for name, info in ft.items()
+            constraint_table_name: table_summary["row_count"] for constraint_table_name, table_summary in feasible_summaries.items()
         },
     }, indent=2))
     return 0

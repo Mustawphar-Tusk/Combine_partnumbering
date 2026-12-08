@@ -1,3 +1,14 @@
+"""Purpose: Publish an imported batch of Fybroc attribute values as a metadata publication.
+Source / inputs: the attribute-value import batch (--batch-id) already staged in
+SQL Server, passed to the stored procedure cfg.usp_PublishAttributeValues. The
+connection comes from DB_SERVER / DB_DATABASE / DB_DRIVER (or --server /
+--database / --driver), using Windows authentication.
+Outputs / side effects: writes to the database through the procedure (a new
+metadata publication; Active when --activate is given, otherwise Testing).
+Prints the publication id, version and status.
+Run: uv run python scripts/publish_fybroc_attributes.py --batch-id <id> --version <code> [--description <text>] [--activate]
+Exit code: 0 on success; a database error raises and exits non-zero.
+"""
 from __future__ import annotations
 
 import argparse

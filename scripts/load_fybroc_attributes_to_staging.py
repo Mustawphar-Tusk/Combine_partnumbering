@@ -1,3 +1,18 @@
+"""Purpose: Load the compiled Fybroc attribute candidates CSV into the SQL staging table
+stg.AttributeValueImport as one import batch.
+Source / inputs: the --file CSV (default exports/fybroc_attribute_candidates.csv; must contain only
+FYBROC rows); the database comes from --server / --database / --driver (defaults: DB_SERVER,
+DB_DATABASE, DB_DRIVER, else localhost / PumpConfiguratorDB / ODBC Driver 18 for SQL Server),
+using Windows authentication.
+Outputs / side effects: WRITES TO THE DATABASE: creates a batch with
+stg.usp_CreateAttributeImportBatch, inserts the rows into stg.AttributeValueImport, then closes the
+batch as Loaded with stg.usp_CompleteAttributeImportBatch (rolled back on error). Prints the batch
+id and row counts.
+Run: uv run python scripts/load_fybroc_attributes_to_staging.py [--file <csv>] [--server <name>]
+[--database <name>] [--driver <name>]
+Exit code: 0 on success; non-zero (SystemExit message) if the file is missing, empty or has non-FYBROC
+rows; a database error raises and exits non-zero.
+"""
 from __future__ import annotations
 
 import argparse

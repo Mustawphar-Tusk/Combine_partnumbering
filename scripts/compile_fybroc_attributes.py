@@ -1,3 +1,17 @@
+"""Purpose: Compile the Fybroc attribute (field + value) candidates from the workbook discovery.
+Source / inputs:
+  - exports/workbook_discovery.json (workbook discovery output)
+  - config/attribute_profiles/fybroc_attributes.json (attribute profile)
+
+Outputs / side effects:
+  - exports/fybroc_attribute_candidates.json (compiled report)
+  - CSV files written to exports/ by save_csv
+  - No database access.
+
+Run: uv run python scripts/compile_fybroc_attributes.py
+
+Exit code: non-zero (SystemExit message) if any compile issue has severity "Error".
+"""
 from __future__ import annotations
 
 import sys

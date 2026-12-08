@@ -1,26 +1,40 @@
 """CPQ SPA U1 exit audit - re-runnable, SELF-CLEANING.
 
-Verifies the U1 acceptance slice end-to-end against a running dev-mock API
-(default http://127.0.0.1:8080), then deletes every acct.* row it created so
-the database returns to its pre-run baseline. Exits non-zero on any failed
-check OR if cleanup leaves residue.
+Purpose:
+  Verifies the U1 acceptance slice end-to-end against a running dev-mock API
+  (default http://127.0.0.1:8080), then deletes every acct.* row it created so
+  the database returns to its pre-run baseline.
 
-Acceptance (handoff ss18 subset / U1 design ss6):
-  1. /me resolves identity + capabilities for admin and distributor.
-  2. A pending distributor is denied configure/create_quote (server entitlement).
-  3. Distributor submits an application with BOTH address sets; a duplicate
-     submit (same idempotency key) collapses to ONE application.
-  4. Admin lists the application and sees both address snapshots.
-  5. Admin approves with loyalty15 -> account APPROVED, applicant notified,
-     configure/create_quote unlocked.
-  6. Account A cannot read account B's notification by id (API ownership).
-  7. A second review of an approved application is rejected (409).
+  Acceptance (handoff ss18 subset / U1 design ss6):
+    1. /me resolves identity + capabilities for admin and distributor.
+    2. A pending distributor is denied configure/create_quote (server entitlement).
+    3. Distributor submits an application with BOTH address sets; a duplicate
+       submit (same idempotency key) collapses to ONE application.
+    4. Admin lists the application and sees both address snapshots.
+    5. Admin approves with loyalty15 -> account APPROVED, applicant notified,
+       configure/create_quote unlocked.
+    6. Account A cannot read account B's notification by id (API ownership).
+    7. A second review of an approved application is rejected (409).
 
-Usage:  python scripts/audit_cpq_u1.py  [--base URL]  [--keep]
-        (--keep skips cleanup; for debugging only)
+  The script uses a unique run tag so repeated runs never collide, and cleans up
+  by run tag whether or not the checks pass.
 
-The script uses a unique run tag so repeated runs never collide, and cleans up
-by run tag whether or not the checks pass.
+Source / inputs:
+  - HTTP calls to the API under <base>/api/v2 (/me, /distributor/applications,
+    /admin/applications, /notifications) using dev-mock identity headers.
+  - DB (PumpConfiguratorDB) acct.* tables, for cleanup and the residue check.
+
+Outputs / side effects:
+  The API calls create acct.* rows (AppUser, DistributorAccount, AccountMembership,
+  AccountApplication, Address, LoyaltyAssignment, Notification); cleanup() then
+  DELETES them by run tag. With --keep the cleanup is skipped (debugging only).
+  Prints PASS/FAIL per check and a summary line.
+
+Run:
+  uv run python scripts/audit_cpq_u1.py [--base URL] [--keep]
+  (API on 127.0.0.1:8080 in dev-mock mode; --base overrides the URL)
+
+Exit code: 0 iff every check passes and cleanup leaves no residue; 1 otherwise.
 """
 from __future__ import annotations
 
@@ -34,20 +48,22 @@ import uuid
 
 import pyodbc
 
-CONN = (
+CONNECTION_STRING = (
     "DRIVER={ODBC Driver 18 for SQL Server};SERVER=localhost;"
     "DATABASE=PumpConfiguratorDB;Trusted_Connection=yes;"
     "Encrypt=yes;TrustServerCertificate=yes;"
 )
 
-RUN = uuid.uuid4().hex[:10]
-SUBJ_A = f"audit-distA-{RUN}"
-SUBJ_B = f"audit-distB-{RUN}"
-IDEM = f"audit-idem-{RUN}"
-COMPANY = f"Audit Co {RUN}"
+# Unique tag per run so repeated runs never collide and cleanup can find its rows.
+RUN_TAG = uuid.uuid4().hex[:10]
+DISTRIBUTOR_A_SUBJECT = f"audit-distA-{RUN_TAG}"
+DISTRIBUTOR_B_SUBJECT = f"audit-distB-{RUN_TAG}"
+IDEMPOTENCY_KEY = f"audit-idem-{RUN_TAG}"
+COMPANY_NAME = f"Audit Co {RUN_TAG}"
 
 
-def _dist(subject: str) -> dict[str, str]:
+def build_distributor_headers(subject: str) -> dict[str, str]:
+    """Dev-mock headers that make the API treat the caller as this distributor."""
     return {
         "X-Dev-Assume-Role": "distributor",
         "X-Dev-Subject": subject,
@@ -56,59 +72,64 @@ def _dist(subject: str) -> dict[str, str]:
 
 
 class Client:
+    """Minimal JSON client for the /api/v2 endpoints."""
+
     def __init__(self, base: str) -> None:
         self.base = base.rstrip("/") + "/api/v2"
 
     def call(self, method, path, *, headers=None, body=None):
+        """Return (http_status, parsed_json_body); HTTP errors are returned, not raised."""
         url = self.base + path
         data = json.dumps(body).encode() if body is not None else None
-        req = urllib.request.Request(url, data=data, method=method)
-        req.add_header("Content-Type", "application/json")
-        for k, v in (headers or {}).items():
-            req.add_header(k, v)
+        request = urllib.request.Request(url, data=data, method=method)
+        request.add_header("Content-Type", "application/json")
+        for header_name, header_value in (headers or {}).items():
+            request.add_header(header_name, header_value)
         try:
-            with urllib.request.urlopen(req, timeout=30) as resp:
-                return resp.status, json.loads(resp.read().decode() or "null")
-        except urllib.error.HTTPError as e:
-            return e.code, json.loads(e.read().decode() or "null")
+            with urllib.request.urlopen(request, timeout=30) as response:
+                return response.status, json.loads(response.read().decode() or "null")
+        except urllib.error.HTTPError as error:
+            return error.code, json.loads(error.read().decode() or "null")
 
 
 class Audit:
+    """Collects (name, passed, detail) results and prints each as PASS/FAIL."""
+
     def __init__(self) -> None:
         self.results: list[tuple[str, bool, str]] = []
 
-    def check(self, name, cond, detail=""):
-        self.results.append((name, bool(cond), str(detail)))
-        print(("PASS" if cond else "FAIL"), name, "-", detail)
+    def check(self, name, condition, detail=""):
+        self.results.append((name, bool(condition), str(detail)))
+        print(("PASS" if condition else "FAIL"), name, "-", detail)
 
     @property
     def passed(self) -> int:
-        return sum(1 for _, c, _ in self.results if c)
+        return sum(1 for _, is_passed, _ in self.results if is_passed)
 
     @property
     def total(self) -> int:
         return len(self.results)
 
 
-def run_checks(c: Client, a: Audit) -> None:
+def run_checks(client: Client, audit: Audit) -> None:
     # 1. admin /me
-    st, me_admin = c.call("GET", "/me")
-    a.check("admin /me 200", st == 200, f"status={st}")
-    a.check("admin is_admin", me_admin and me_admin["capabilities"]["is_admin"] is True)
+    status, me_admin = client.call("GET", "/me")
+    audit.check("admin /me 200", status == 200, f"status={status}")
+    audit.check("admin is_admin", me_admin and me_admin["capabilities"]["is_admin"] is True)
 
     # 2. distributor /me before application
-    st, me_d = c.call("GET", "/me", headers=_dist(SUBJ_A))
-    caps = (me_d or {}).get("capabilities", {})
-    a.check("distA /me 200", st == 200, f"status={st}")
-    a.check("distA is_distributor", caps.get("is_distributor") is True)
-    a.check("distA denied configure pre-approval", caps.get("configure") is False)
-    a.check("distA denied create_quote pre-approval", caps.get("create_quote") is False)
-    a.check("distA has no account yet", (me_d or {}).get("account") is None)
+    status, me_distributor = client.call("GET", "/me", headers=build_distributor_headers(DISTRIBUTOR_A_SUBJECT))
+    capabilities = (me_distributor or {}).get("capabilities", {})
+    audit.check("distA /me 200", status == 200, f"status={status}")
+    audit.check("distA is_distributor", capabilities.get("is_distributor") is True)
+    audit.check("distA denied configure pre-approval", capabilities.get("configure") is False)
+    audit.check("distA denied create_quote pre-approval", capabilities.get("create_quote") is False)
+    audit.check("distA has no account yet", (me_distributor or {}).get("account") is None)
 
     # 3. submit + idempotent duplicate
     body = {
-        "idempotency_key": IDEM,
-        "company_name": COMPANY,
+        "idempotency_key": IDEMPOTENCY_KEY,
+        "company_name": COMPANY_NAME,
         "contact": {"first_name": "Ava", "last_name": "Contact", "address1": "1 Main St",
                     "city": "Houston", "state": "TX", "postal_code": "77001",
                     "country": "USA", "phone": "713-555-0100"},
@@ -116,134 +137,134 @@ def run_checks(c: Client, a: Audit) -> None:
                     "city": "Houston", "state": "TX", "postal_code": "77002",
                     "country": "USA", "phone": "713-555-0199"},
     }
-    st, sub1 = c.call("POST", "/distributor/applications", headers=_dist(SUBJ_A), body=body)
-    a.check("submit 201", st == 201, f"status={st} body={sub1}")
-    app_id = (sub1 or {}).get("application_id")
-    a.check("submit not duplicate", sub1 and sub1.get("was_duplicate") is False)
-    st, sub2 = c.call("POST", "/distributor/applications", headers=_dist(SUBJ_A), body=body)
-    a.check("duplicate -> same application id", sub2 and sub2.get("application_id") == app_id)
-    a.check("duplicate flagged", sub2 and sub2.get("was_duplicate") is True)
+    status, submission = client.call("POST", "/distributor/applications", headers=build_distributor_headers(DISTRIBUTOR_A_SUBJECT), body=body)
+    audit.check("submit 201", status == 201, f"status={status} body={submission}")
+    application_id = (submission or {}).get("application_id")
+    audit.check("submit not duplicate", submission and submission.get("was_duplicate") is False)
+    status, duplicate_submission = client.call("POST", "/distributor/applications", headers=build_distributor_headers(DISTRIBUTOR_A_SUBJECT), body=body)
+    audit.check("duplicate -> same application id", duplicate_submission and duplicate_submission.get("application_id") == application_id)
+    audit.check("duplicate flagged", duplicate_submission and duplicate_submission.get("was_duplicate") is True)
 
     # 4. admin queue + detail
-    st, lst = c.call("GET", "/admin/applications?status=PENDING_APPROVAL")
-    ids = [x["ApplicationId"] for x in (lst or {}).get("applications", [])]
-    a.check("admin sees application", app_id in ids)
-    st, det = c.call("GET", f"/admin/applications/{app_id}")
-    kinds = {x["Kind"] for x in (det or {}).get("addresses", [])}
-    a.check("detail has both addresses", kinds == {"CONTACT", "SHIP_TO"}, str(kinds))
+    status, application_list = client.call("GET", "/admin/applications?status=PENDING_APPROVAL")
+    application_ids = [entry["ApplicationId"] for entry in (application_list or {}).get("applications", [])]
+    audit.check("admin sees application", application_id in application_ids)
+    status, application_detail = client.call("GET", f"/admin/applications/{application_id}")
+    kinds = {entry["Kind"] for entry in (application_detail or {}).get("addresses", [])}
+    audit.check("detail has both addresses", kinds == {"CONTACT", "SHIP_TO"}, str(kinds))
 
     # 5. approve loyalty15 -> unlock + notify
-    st, rev = c.call("POST", f"/admin/applications/{app_id}/review",
+    status, review_response = client.call("POST", f"/admin/applications/{application_id}/review",
                      body={"outcome": "APPROVED", "reason": "audit", "loyalty_tier_code": "loyalty15"})
-    a.check("approve 200", st == 200, f"status={st}")
-    a.check("approved tier loyalty15", rev and rev.get("loyalty_tier_code") == "loyalty15")
-    st, me_d2 = c.call("GET", "/me", headers=_dist(SUBJ_A))
-    caps2 = (me_d2 or {}).get("capabilities", {})
-    a.check("account APPROVED after review", (me_d2.get("account") or {}).get("Status") == "APPROVED")
-    a.check("configure unlocked after approval", caps2.get("configure") is True)
-    a.check("create_quote unlocked after approval", caps2.get("create_quote") is True)
-    st, notifs = c.call("GET", "/notifications", headers=_dist(SUBJ_A))
-    nlist = (notifs or {}).get("notifications", [])
-    a.check("applicant notified of approval",
-            any("approved" in (n.get("EventType") or "") for n in nlist))
+    audit.check("approve 200", status == 200, f"status={status}")
+    audit.check("approved tier loyalty15", review_response and review_response.get("loyalty_tier_code") == "loyalty15")
+    status, me_distributor_after_review = client.call("GET", "/me", headers=build_distributor_headers(DISTRIBUTOR_A_SUBJECT))
+    capabilities_after_review = (me_distributor_after_review or {}).get("capabilities", {})
+    audit.check("account APPROVED after review", (me_distributor_after_review.get("account") or {}).get("Status") == "APPROVED")
+    audit.check("configure unlocked after approval", capabilities_after_review.get("configure") is True)
+    audit.check("create_quote unlocked after approval", capabilities_after_review.get("create_quote") is True)
+    status, notifications = client.call("GET", "/notifications", headers=build_distributor_headers(DISTRIBUTOR_A_SUBJECT))
+    notification_list = (notifications or {}).get("notifications", [])
+    audit.check("applicant notified of approval",
+            any("approved" in (notification.get("EventType") or "") for notification in notification_list))
 
     # 6. ownership: B cannot read A's notification
-    notif_id = nlist[0]["NotificationId"] if nlist else None
-    c.call("GET", "/me", headers=_dist(SUBJ_B))  # materialize B
-    st_b, _ = c.call("POST", f"/notifications/{notif_id}/read", headers=_dist(SUBJ_B))
-    a.check("B cannot read A notification (404)", st_b == 404, f"status={st_b}")
+    notification_id = notification_list[0]["NotificationId"] if notification_list else None
+    client.call("GET", "/me", headers=build_distributor_headers(DISTRIBUTOR_B_SUBJECT))  # materialize B
+    status_for_b, _ = client.call("POST", f"/notifications/{notification_id}/read", headers=build_distributor_headers(DISTRIBUTOR_B_SUBJECT))
+    audit.check("B cannot read A notification (404)", status_for_b == 404, f"status={status_for_b}")
 
     # 7. re-review blocked
-    st, _ = c.call("POST", f"/admin/applications/{app_id}/review",
+    status, _ = client.call("POST", f"/admin/applications/{application_id}/review",
                    body={"outcome": "APPROVED", "loyalty_tier_code": "loyalty30"})
-    a.check("re-approve blocked (409)", st == 409, f"status={st}")
+    audit.check("re-approve blocked (409)", status == 409, f"status={status}")
 
 
 def cleanup() -> int:
     """Delete everything created by this run (by run tag). Returns residue count."""
-    conn = pyodbc.connect(CONN, autocommit=True)
+    connection = pyodbc.connect(CONNECTION_STRING, autocommit=True)
     try:
-        cur = conn.cursor()
+        cursor = connection.cursor()
         # Resolve the two app users + their account(s) by the run-tagged subjects.
-        cur.execute(
+        cursor.execute(
             "SELECT AppUserId FROM acct.AppUser WHERE IdpSubject IN (?, ?)",
-            SUBJ_A, SUBJ_B,
+            DISTRIBUTOR_A_SUBJECT, DISTRIBUTOR_B_SUBJECT,
         )
-        user_ids = [r[0] for r in cur.fetchall()]
-        acct_ids = []
+        user_ids = [row[0] for row in cursor.fetchall()]
+        account_ids = []
         if user_ids:
-            q = ",".join("?" for _ in user_ids)
-            cur.execute(
+            placeholders = ",".join("?" for _ in user_ids)
+            cursor.execute(
                 f"SELECT DISTINCT DistributorAccountId FROM acct.AccountMembership "
-                f"WHERE AppUserId IN ({q})",
+                f"WHERE AppUserId IN ({placeholders})",
                 *user_ids,
             )
-            acct_ids = [r[0] for r in cur.fetchall()]
+            account_ids = [row[0] for row in cursor.fetchall()]
 
         # Delete children first (FK order), scoped by run tag / resolved ids.
         # Notifications: by recipient user OR the run-tagged company message.
         if user_ids:
-            uq = ",".join("?" for _ in user_ids)
-            cur.execute(f"DELETE FROM acct.Notification WHERE RecipientAppUserId IN ({uq})", *user_ids)
-        cur.execute("DELETE FROM acct.Notification WHERE Message LIKE ?", f"%{RUN}%")
+            user_placeholders = ",".join("?" for _ in user_ids)
+            cursor.execute(f"DELETE FROM acct.Notification WHERE RecipientAppUserId IN ({user_placeholders})", *user_ids)
+        cursor.execute("DELETE FROM acct.Notification WHERE Message LIKE ?", f"%{RUN_TAG}%")
 
-        if acct_ids:
-            aq = ",".join("?" for _ in acct_ids)
-            cur.execute(
+        if account_ids:
+            account_placeholders = ",".join("?" for _ in account_ids)
+            cursor.execute(
                 f"DELETE FROM acct.Address WHERE ApplicationId IN "
-                f"(SELECT ApplicationId FROM acct.AccountApplication WHERE DistributorAccountId IN ({aq}))",
-                *acct_ids,
+                f"(SELECT ApplicationId FROM acct.AccountApplication WHERE DistributorAccountId IN ({account_placeholders}))",
+                *account_ids,
             )
-            cur.execute(f"DELETE FROM acct.LoyaltyAssignment WHERE DistributorAccountId IN ({aq})", *acct_ids)
-            cur.execute(f"DELETE FROM acct.AccountApplication WHERE DistributorAccountId IN ({aq})", *acct_ids)
-            cur.execute(f"DELETE FROM acct.AccountMembership WHERE DistributorAccountId IN ({aq})", *acct_ids)
-            cur.execute(f"DELETE FROM acct.DistributorAccount WHERE DistributorAccountId IN ({aq})", *acct_ids)
+            cursor.execute(f"DELETE FROM acct.LoyaltyAssignment WHERE DistributorAccountId IN ({account_placeholders})", *account_ids)
+            cursor.execute(f"DELETE FROM acct.AccountApplication WHERE DistributorAccountId IN ({account_placeholders})", *account_ids)
+            cursor.execute(f"DELETE FROM acct.AccountMembership WHERE DistributorAccountId IN ({account_placeholders})", *account_ids)
+            cursor.execute(f"DELETE FROM acct.DistributorAccount WHERE DistributorAccountId IN ({account_placeholders})", *account_ids)
 
         if user_ids:
-            uq = ",".join("?" for _ in user_ids)
-            cur.execute(f"DELETE FROM acct.AppUser WHERE AppUserId IN ({uq})", *user_ids)
+            user_placeholders = ",".join("?" for _ in user_ids)
+            cursor.execute(f"DELETE FROM acct.AppUser WHERE AppUserId IN ({user_placeholders})", *user_ids)
 
         # Residue check
-        residue = cur.execute(
+        residue = cursor.execute(
             "SELECT "
             "(SELECT COUNT(*) FROM acct.AppUser WHERE IdpSubject IN (?,?)) + "
             "(SELECT COUNT(*) FROM acct.DistributorAccount WHERE CompanyName = ?) + "
             "(SELECT COUNT(*) FROM acct.Notification WHERE Message LIKE ?)",
-            SUBJ_A, SUBJ_B, COMPANY, f"%{RUN}%",
+            DISTRIBUTOR_A_SUBJECT, DISTRIBUTOR_B_SUBJECT, COMPANY_NAME, f"%{RUN_TAG}%",
         ).fetchval()
         return int(residue)
     finally:
-        conn.close()
+        connection.close()
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--base", default="http://127.0.0.1:8080")
-    ap.add_argument("--keep", action="store_true", help="skip cleanup (debug)")
-    args = ap.parse_args()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--base", default="http://127.0.0.1:8080")
+    parser.add_argument("--keep", action="store_true", help="skip cleanup (debug)")
+    arguments = parser.parse_args()
 
-    c = Client(args.base)
-    a = Audit()
+    client = Client(arguments.base)
+    audit = Audit()
 
     # Wait briefly for server readiness.
     for _ in range(10):
-        st, _ = c.call("GET", "/me")
-        if st == 200:
+        status, _ = client.call("GET", "/me")
+        if status == 200:
             break
         time.sleep(1)
 
-    print(f"=== CPQ U1 AUDIT (run {RUN}) ===")
+    print(f"=== CPQ U1 AUDIT (run {RUN_TAG}) ===")
     try:
-        run_checks(c, a)
+        run_checks(client, audit)
     finally:
-        if not args.keep:
+        if not arguments.keep:
             residue = cleanup()
-            a.check("self-clean: no residue", residue == 0, f"residue={residue}")
+            audit.check("self-clean: no residue", residue == 0, f"residue={residue}")
         else:
             print("(--keep) cleanup skipped")
 
-    print(f"\nCPQ U1 AUDIT: {a.passed}/{a.total} checks passed")
-    return 0 if a.passed == a.total else 1
+    print(f"\nCPQ U1 AUDIT: {audit.passed}/{audit.total} checks passed")
+    return 0 if audit.passed == audit.total else 1
 
 
 if __name__ == "__main__":

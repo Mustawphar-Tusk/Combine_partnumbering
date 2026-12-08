@@ -1,9 +1,32 @@
-"""Load Testing combinations (60 rows) + Motor Modifications code logic into SQL."""
+"""Load Fybroc Testing combinations (60 rows) and Motor Modification codes into SQL.
+
+Purpose: add the TESTING segment combinations (hex code per performance / hydro /
+vibration / sound-level selection) to the segment-combination staging table, and
+the Motor Modification codes to the vocabulary map, so part numbers can resolve
+them.
+
+Source / inputs: workbooks/Fybroc/Nomenclature_V6.xlsm sheet 'Testing' (rows
+10..69; G = key, H = performance, I = hydro, J = vibration, K = sound level,
+L = hex code); docs/evidence/F110/FYBROC_V6_ATTRIBUTES.json key
+'motor_modification_codes'; the latest ImportBatchId in
+stg.SegmentCombinationImportBatch.
+
+Outputs / side effects: WRITES THE DATABASE (autocommit). Inserts the TESTING
+rows into stg.SegmentCombinationImport (SourceProfile 'F110.10') and the
+MOTOR_MOD rows into cfg.VocabularyMap. A failed insert (for example a duplicate
+from an earlier run) is silently skipped. Prints the resulting counts and a
+sample lookup against cfg.vw_SegmentCombinationLookup.
+
+Run:
+    uv run python scripts/load_testing_and_motormods.py
+
+Exit code: 0 unless an unhandled error occurs (file, workbook or connection).
+"""
 import openpyxl
 import pyodbc
 import json
 
-conn_str = (
+CONNECTION_STRING = (
     "DRIVER={ODBC Driver 18 for SQL Server};"
     "SERVER=localhost;"
     "DATABASE=PumpConfiguratorDB;"
@@ -18,32 +41,32 @@ WORKBOOK = "workbooks/Fybroc/Nomenclature_V6.xlsm"
 def load_testing_combinations():
     """Load Testing sheet (60 rows) — row 10+, col G=key, H=Perf, I=Hydro, J=Vib, K=Sound, L=hex."""
     print("Loading Testing combinations from Nomenclature_V6...")
-    wb = openpyxl.load_workbook(WORKBOOK, read_only=True, data_only=True)
-    ws = wb["Testing"]
+    workbook = openpyxl.load_workbook(WORKBOOK, read_only=True, data_only=True)
+    worksheet = workbook["Testing"]
 
     rows = []
-    for r in range(10, 70):
-        hex_code = ws.cell(row=r, column=12).value  # col L
+    for row_number in range(10, 70):
+        hex_code = worksheet.cell(row=row_number, column=12).value  # col L
         if hex_code is None:
             break
         hex_code = str(hex_code).strip()
 
-        perf = str(ws.cell(row=r, column=8).value or "NONE").strip()
-        hydro = str(ws.cell(row=r, column=9).value or "NONE").strip()
-        vib = str(ws.cell(row=r, column=10).value or "NONE").strip()
-        sound = str(ws.cell(row=r, column=11).value or "NONE").strip()
+        performance = str(worksheet.cell(row=row_number, column=8).value or "NONE").strip()
+        hydro = str(worksheet.cell(row=row_number, column=9).value or "NONE").strip()
+        vibration = str(worksheet.cell(row=row_number, column=10).value or "NONE").strip()
+        sound = str(worksheet.cell(row=row_number, column=11).value or "NONE").strip()
 
         selections = {
-            "PERFORMANCE_TESTING": perf.lower(),
+            "PERFORMANCE_TESTING": performance.lower(),
             "HYDROTEST": hydro.lower(),
-            "VIBRATION": vib.lower(),
+            "VIBRATION": vibration.lower(),
             "SOUND_LEVEL": sound.lower(),
         }
         combination_key = "|".join(selections.values())
-        sel_json = json.dumps(selections, ensure_ascii=False)
-        rows.append((hex_code, combination_key, sel_json))
+        selections_json = json.dumps(selections, ensure_ascii=False)
+        rows.append((hex_code, combination_key, selections_json))
 
-    wb.close()
+    workbook.close()
     print(f"  Extracted {len(rows)} testing combinations")
     return rows
 
@@ -51,20 +74,20 @@ def load_testing_combinations():
 def load_motor_mod_codes():
     """Load Motor Modifications codes from V6 Attributes (F110.3 data)."""
     print("Loading Motor Modification codes from V6 Attributes...")
-    attrs = json.load(open("docs/evidence/F110/FYBROC_V6_ATTRIBUTES.json", encoding="utf-8"))
-    mods = attrs["motor_modification_codes"]
-    print(f"  {len(mods)} motor modification codes")
-    for m in mods[:5]:
-        print(f"    {m['code']} = {m['modification']}")
-    return mods
+    attributes = json.load(open("docs/evidence/F110/FYBROC_V6_ATTRIBUTES.json", encoding="utf-8"))
+    modification_codes = attributes["motor_modification_codes"]
+    print(f"  {len(modification_codes)} motor modification codes")
+    for modification in modification_codes[:5]:
+        print(f"    {modification['code']} = {modification['modification']}")
+    return modification_codes
 
 
 def main():
     testing_rows = load_testing_combinations()
     motor_mods = load_motor_mod_codes()
 
-    conn = pyodbc.connect(conn_str, autocommit=True)
-    cursor = conn.cursor()
+    connection = pyodbc.connect(CONNECTION_STRING, autocommit=True)
+    cursor = connection.cursor()
 
     # Get batch ID
     batch_id = cursor.execute(
@@ -73,7 +96,7 @@ def main():
 
     # Load testing combinations
     print(f"\nInserting {len(testing_rows)} TESTING combinations into staging...")
-    for idx, (hex_code, combo_key, sel_json) in enumerate(testing_rows, 1):
+    for combination_number, (hex_code, stored_combination_key, selections_json) in enumerate(testing_rows, 1):
         try:
             cursor.execute(
                 "INSERT INTO stg.SegmentCombinationImport "
@@ -82,18 +105,18 @@ def main():
                 " CombinationKey, SelectionsJson, SourceCellsJson, SourceProfile) "
                 "VALUES (?, 'FYBROC', 'testing', 'Nomenclature_V6.xlsm', 'Testing', "
                 " 'TESTING', 'Testing', ?, ?, ?, 2, ?, ?, '{}', 'F110.10')",
-                batch_id, idx, idx + 300000, hex_code, combo_key, sel_json,
+                batch_id, combination_number, combination_number + 300000, hex_code, stored_combination_key, selections_json,
             )
-        except Exception as e:
+        except Exception as error:
             pass
 
     # Load motor modification codes into VocabularyMap for direct code lookup
     print("\nLoading Motor Modification codes into VocabularyMap...")
-    for mod in motor_mods:
+    for modification in motor_mods:
         try:
             cursor.execute(
                 "INSERT INTO cfg.VocabularyMap (FieldCode, ComboValue, SFOValue) VALUES (?,?,?)",
-                "MOTOR_MOD", mod["modification"].lower(), mod["code"],
+                "MOTOR_MOD", modification["modification"].lower(), modification["code"],
             )
         except:
             pass
@@ -117,7 +140,7 @@ def main():
     ).fetchone()
     print(f"Testing 'all NONE' resolves to: {row[0] if row else 'NOT FOUND'}")
 
-    conn.close()
+    connection.close()
     print("\nDone!")
 
 

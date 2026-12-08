@@ -1,3 +1,21 @@
+"""Extract workbook metadata (sheets, defined names) using streaming XML.
+
+Purpose: read the workbooks listed by the discovery step and report their
+worksheets and defined names without loading them fully into memory.
+
+Source / inputs: exports/workbook_discovery.json (produced by
+`python -m scripts.discover_workbooks`; the script exits with that hint if it is
+missing), processed by src.compiler.metadata_extractor. Option:
+`--sample-limit N` (default 20) is passed to the extractor.
+
+Outputs / side effects: writes exports/workbook_metadata.json and CSV exports
+into exports/. Prints workbook, worksheet and defined-name counts, and up to 20
+extraction warnings. No database access.
+
+Run: uv run python scripts/extract_workbook_metadata.py [--sample-limit N]
+
+Exit code: 0 on success; non-zero (SystemExit) if the discovery file is missing.
+"""
 from __future__ import annotations
 
 import argparse
@@ -30,7 +48,7 @@ def main() -> None:
     print(f"Defined names found: {report.defined_name_count}")
     print(f"JSON report: {output}")
 
-    warnings = [m for w in report.workbooks for m in w.extraction_messages]
+    warnings = [extraction_message for workbook_report in report.workbooks for extraction_message in workbook_report.extraction_messages]
     if warnings:
         print(f"Warnings: {len(warnings)}")
         for message in warnings[:20]:

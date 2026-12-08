@@ -1,7 +1,12 @@
-"""D110 Dean BASEPLATE allowed-combination audit.
+"""Audit the Dean BASEPLATE allowed-combination implementation (D110).
 
-Verifies the Baseplate Numbering implementation against the authoritative sheet
-(PumpConfiguration_Logic_0.1.xlsm -> "Baseplate Numbering"):
+Purpose: verify the Baseplate Numbering implementation against the authoritative
+sheet, covering option values, loaded combinations and live API enforcement.
+
+Source / inputs: workbooks/Dean/PumpConfiguration_Logic_0.1.xlsm, sheet
+"Baseplate Numbering" (rows 1-1169), plus DB tables cfg.PumpFamily,
+cfg.SeriesFieldOption, stg.SegmentCombinationImportBatch and
+stg.SegmentCombinationImport, plus the live API (resolve-state).
 
   (1) OPTIONS block D2:L7 -> the nine baseplate fields' value sets are offered in
       cfg.SeriesFieldOption for every series (Custom -> C/F on BASEPLATE_TYPE).
@@ -13,10 +18,15 @@ Verifies the Baseplate Numbering implementation against the authoritative sheet
       off-combination value is pruned; a full on-sheet baseplate combination
       resolves with no baseplate conflict.
 
-Expectations derived from the sheet / DB. Exit 0 iff all pass.
+Expectations are derived from the sheet / DB.
+
+Outputs / side effects: read-only (workbook, DB and API reads only). Prints
+[PASS]/[FAIL] lines and a final `RESULT: <passed> passed, <failed> failed`.
 
 Run (API on 127.0.0.1:8080):
-  $env:PYTHONPATH="."; python scripts/audit_dean_baseplate_combos.py
+    $env:PYTHONPATH="."; uv run python scripts/audit_dean_baseplate_combos.py
+
+Exit code: 0 iff every check passes (1 if any fail or the API is unreachable).
 """
 from __future__ import annotations
 
@@ -30,29 +40,31 @@ import pyodbc
 from openpyxl import load_workbook
 
 BASE = "http://127.0.0.1:8080/api/v2/families/DEAN"
-CS = ('DRIVER={ODBC Driver 18 for SQL Server};SERVER=localhost;'
-      'DATABASE=PumpConfiguratorDB;Trusted_Connection=yes;Encrypt=yes;'
-      'TrustServerCertificate=yes;')
-WB = Path("workbooks/Dean/PumpConfiguration_Logic_0.1.xlsm")
+CONNECTION_STRING = ('DRIVER={ODBC Driver 18 for SQL Server};SERVER=localhost;'
+                     'DATABASE=PumpConfiguratorDB;Trusted_Connection=yes;Encrypt=yes;'
+                     'TrustServerCertificate=yes;')
+WORKBOOK_PATH = Path("workbooks/Dean/PumpConfiguration_Logic_0.1.xlsm")
 
-# column order D..L in the Baseplate Numbering blocks
-FIELD_COLS = [
+# (0-based column index, field_code) for columns D..L in the Baseplate Numbering blocks
+FIELD_COLUMNS = [
     (3, "BASEPLATE_TYPE"), (4, "DRIP_PAN"), (5, "ALIGNMENT_LUGS"),
     (6, "LIFTING_LUGS"), (7, "LEVELLING_SCREWS"), (8, "GROUNDING_LUG"),
     (9, "GROUT_HOLE"), (10, "ISOLATION_PADS"), (11, "STILTS"),
 ]
-FIELDS = [f for _c, f in FIELD_COLS]
+FIELDS = [field_code for _column_index, field_code in FIELD_COLUMNS]
 
 
 def post(path, payload):
-    req = urllib.request.Request(
+    """POST a JSON payload to the DEAN family API and return the parsed response."""
+    request = urllib.request.Request(
         BASE + path, data=json.dumps(payload).encode(),
         headers={"Content-Type": "application/json"}, method="POST")
-    with urllib.request.urlopen(req, timeout=90) as r:
-        return json.loads(r.read().decode())
+    with urllib.request.urlopen(request, timeout=90) as http_response:
+        return json.loads(http_response.read().decode())
 
 
 def wait_api():
+    """Poll resolve-state for up to ~30 s; return True once the API answers."""
     for _ in range(60):
         try:
             post("/configurations/resolve-state", {"series": "CNV206", "selections": {}})
@@ -62,43 +74,50 @@ def wait_api():
     return False
 
 
-def _cf(v):
-    return "C/F" if str(v).strip().lower() == "custom" else str(v).strip()
+def normalize_custom_value(value):
+    """Map the sheet's 'Custom' to the DB code 'C/F'; otherwise strip the text."""
+    return "C/F" if str(value).strip().lower() == "custom" else str(value).strip()
 
 
-def _norm(v):
-    return str(v).strip().lower()
+def normalize_value(value):
+    """Lower-case, stripped text used for case-insensitive comparison."""
+    return str(value).strip().lower()
 
 
 def parse_sheet():
-    wb = load_workbook(WB, data_only=True, read_only=True)
-    ws = wb["Baseplate Numbering"]
-    rows = list(ws.iter_rows(min_row=1, max_row=1169, values_only=True))
-    wb.close()
+    """Read the OPTIONS block and COMBINATIONS block from the Baseplate Numbering sheet.
 
-    def cell(r0, c0):
-        row = rows[r0] if 0 <= r0 < len(rows) else []
-        return row[c0] if 0 <= c0 < len(row) else None
+    Returns (options_by_field, combinations); each combination maps every
+    baseplate field_code to its value plus "code" (the alphanumeric code, col M).
+    """
+    workbook = load_workbook(WORKBOOK_PATH, data_only=True, read_only=True)
+    worksheet = workbook["Baseplate Numbering"]
+    rows = list(worksheet.iter_rows(min_row=1, max_row=1169, values_only=True))
+    workbook.close()
+
+    def cell(row_index, column_index):
+        row = rows[row_index] if 0 <= row_index < len(rows) else []
+        return row[column_index] if 0 <= column_index < len(row) else None
 
     # OPTIONS block: header row 2 (idx1), data rows 3..7 (idx2..6)
-    options = {f: set() for _c, f in FIELD_COLS}
-    for c0, f in FIELD_COLS:
-        for r0 in range(2, 7):
-            v = cell(r0, c0)
-            if v is not None and str(v).strip():
-                options[f].add(_cf(v))
+    options_by_field = {field_code: set() for _column_index, field_code in FIELD_COLUMNS}
+    for column_index, field_code in FIELD_COLUMNS:
+        for row_index in range(2, 7):
+            value = cell(row_index, column_index)
+            if value is not None and str(value).strip():
+                options_by_field[field_code].add(normalize_custom_value(value))
 
     # COMBINATIONS: header row 16 (idx15), data rows 17..1169 (idx16..1168)
-    combos = []
-    for r0 in range(16, 1169):
-        perm = cell(r0, 2)  # col C
-        bt = cell(r0, 3)    # col D (Baseplate Type) - combo anchor
-        if (perm is None or str(perm).strip() == "") and (bt is None or str(bt).strip() == ""):
+    combinations = []
+    for row_index in range(16, 1169):
+        permutation = cell(row_index, 2)  # col C
+        baseplate_type = cell(row_index, 3)    # col D (Baseplate Type) - combo anchor
+        if (permutation is None or str(permutation).strip() == "") and (baseplate_type is None or str(baseplate_type).strip() == ""):
             continue
-        rec = {f: _cf(cell(r0, c0) or "") for c0, f in FIELD_COLS}
-        rec["code"] = str(cell(r0, 12) or "").strip()  # col M
-        combos.append(rec)
-    return options, combos
+        combination = {field_code: normalize_custom_value(cell(row_index, column_index) or "") for column_index, field_code in FIELD_COLUMNS}
+        combination["code"] = str(cell(row_index, 12) or "").strip()  # col M
+        combinations.append(combination)
+    return options_by_field, combinations
 
 
 def main():
@@ -106,126 +125,128 @@ def main():
         print("FAIL: API not reachable on 127.0.0.1:8080")
         return 1
 
-    options, combos = parse_sheet()
-    conn = pyodbc.connect(CS)
-    c = conn.cursor()
-    dean = c.execute("SELECT PumpFamilyId FROM cfg.PumpFamily WHERE FamilyCode='DEAN'").fetchone()[0]
+    options_by_field, combinations = parse_sheet()
+    connection = pyodbc.connect(CONNECTION_STRING)
+    cursor = connection.cursor()
+    dean_family_id = cursor.execute("SELECT PumpFamilyId FROM cfg.PumpFamily WHERE FamilyCode='DEAN'").fetchone()[0]
 
-    passed = failed = 0
+    passed_count = failed_count = 0
 
-    def ok(cond, msg):
-        nonlocal passed, failed
-        if cond:
-            passed += 1
-            print(f"  [PASS] {msg}")
+    def check(condition, message):
+        nonlocal passed_count, failed_count
+        if condition:
+            passed_count += 1
+            print(f"  [PASS] {message}")
         else:
-            failed += 1
-            print(f"  [FAIL] {msg}")
+            failed_count += 1
+            print(f"  [FAIL] {message}")
 
     # ---- (1) OPTIONS vs cfg.SeriesFieldOption -------------------------------
     print("=== (1) Baseplate option values (DB offers sheet set per series) ===")
-    series = [r[0] for r in c.execute(
+    series_codes = [row[0] for row in cursor.execute(
         "SELECT DISTINCT SeriesCode FROM cfg.SeriesFieldOption "
-        "WHERE PumpFamilyId=? AND IsActive=1", dean).fetchall()]
-    for f in FIELDS:
-        sheet_vals = {_norm(v) for v in options[f]}
+        "WHERE PumpFamilyId=? AND IsActive=1", dean_family_id).fetchall()]
+    for field_code in FIELDS:
+        sheet_values = {normalize_value(value) for value in options_by_field[field_code]}
         # union of DB offered values for this field across all (series,size)
-        db_vals = {_norm(r[0]) for r in c.execute(
+        db_values = {normalize_value(row[0]) for row in cursor.execute(
             "SELECT DISTINCT OptionValue FROM cfg.SeriesFieldOption "
-            "WHERE PumpFamilyId=? AND IsActive=1 AND FieldCode=?", dean, f).fetchall()}
+            "WHERE PumpFamilyId=? AND IsActive=1 AND FieldCode=?", dean_family_id, field_code).fetchall()}
         # DB must offer at least the sheet options (C/F for BASEPLATE_TYPE adds one)
-        missing = sheet_vals - db_vals
-        ok(not missing, f"{f}: DB offers sheet options "
-                        f"(sheet={sorted(sheet_vals)}, missing={sorted(missing)})")
+        missing = sheet_values - db_values
+        check(not missing, f"{field_code}: DB offers sheet options "
+                           f"(sheet={sorted(sheet_values)}, missing={sorted(missing)})")
 
     # ---- (2) COMBINATIONS in stg --------------------------------------------
     print("\n=== (2) Baseplate combinations (DB == sheet) ===")
-    bid = c.execute("SELECT TOP 1 ImportBatchId FROM stg.SegmentCombinationImportBatch "
-                    "WHERE FamilyCode='DEAN' ORDER BY ImportBatchId DESC").fetchone()[0]
-    db_rows = c.execute(
+    import_batch_id = cursor.execute("SELECT TOP 1 ImportBatchId FROM stg.SegmentCombinationImportBatch "
+                                     "WHERE FamilyCode='DEAN' ORDER BY ImportBatchId DESC").fetchone()[0]
+    db_rows = cursor.execute(
         "SELECT CombinationKey, SegmentValue, SelectionsJson FROM stg.SegmentCombinationImport "
-        "WHERE ImportBatchId=? AND SegmentCode='BASEPLATE_OPTIONS'", bid).fetchall()
-    ok(len(db_rows) == len(combos),
-       f"combination count DB={len(db_rows)} sheet={len(combos)}")
-    five = sum(1 for r in db_rows if len(json.loads(r[2])) == len(FIELDS))
-    ok(five == len(db_rows),
-       f"every combo SelectionsJson has all {len(FIELDS)} baseplate fields ({five}/{len(db_rows)})")
-    cust = sum(1 for r in db_rows if "custom" in (r[0] + r[2]).lower())
-    ok(cust == 0, f"no 'Custom' left in baseplate combos ({cust})")
-    db_codes = {r[1] for r in db_rows}
-    sheet_codes = {rec["code"] for rec in combos}
-    ok(db_codes == sheet_codes,
-       f"alphanumeric code set matches sheet ({len(db_codes)} codes, "
-       f"diff={sorted(db_codes ^ sheet_codes)[:5]})")
+        "WHERE ImportBatchId=? AND SegmentCode='BASEPLATE_OPTIONS'", import_batch_id).fetchall()
+    check(len(db_rows) == len(combinations),
+          f"combination count DB={len(db_rows)} sheet={len(combinations)}")
+    complete_count = sum(1 for db_row in db_rows if len(json.loads(db_row[2])) == len(FIELDS))
+    check(complete_count == len(db_rows),
+          f"every combo SelectionsJson has all {len(FIELDS)} baseplate fields ({complete_count}/{len(db_rows)})")
+    custom_count = sum(1 for db_row in db_rows if "custom" in (db_row[0] + db_row[2]).lower())
+    check(custom_count == 0, f"no 'Custom' left in baseplate combos ({custom_count})")
+    db_codes = {db_row[1] for db_row in db_rows}
+    sheet_codes = {combination["code"] for combination in combinations}
+    check(db_codes == sheet_codes,
+          f"alphanumeric code set matches sheet ({len(db_codes)} codes, "
+          f"diff={sorted(db_codes ^ sheet_codes)[:5]})")
 
     # ---- (3) LIVE enforcement -------------------------------------------------
     print("\n=== (3) Live baseplate enforcement (API) ===")
-    ser = "RA2096"
-    sz = c.execute("SELECT TOP 1 SizeCode FROM cfg.SeriesFieldOption "
-                   "WHERE PumpFamilyId=? AND SeriesCode=? AND SizeCode IS NOT NULL",
-                   dean, ser).fetchone()[0]
+    series_code = "RA2096"
+    size_code = cursor.execute("SELECT TOP 1 SizeCode FROM cfg.SeriesFieldOption "
+                               "WHERE PumpFamilyId=? AND SeriesCode=? AND SizeCode IS NOT NULL",
+                               dean_family_id, series_code).fetchone()[0]
     # Seed the model + choose a baseplate bundle + BASEPLATE_TYPE='Formed'.
-    st = post("/configurations/resolve-state",
-              {"series": ser, "selections": {
-                  "ALT_SIZE": sz, "PUMP_CONFIGURATION": "Pump and Baseplate",
-                  "BASEPLATE_TYPE": "Formed"}})
-    ao = st.get("allowable_options", {}) or {}
+    state = post("/configurations/resolve-state",
+                 {"series": series_code, "selections": {
+                     "ALT_SIZE": size_code, "PUMP_CONFIGURATION": "Pump and Baseplate",
+                     "BASEPLATE_TYPE": "Formed"}})
+    allowable_options = state.get("allowable_options", {}) or {}
 
-    def vals(f):
-        v = ao.get(f)
-        return None if v is None else {
-            _norm(x["value"] if isinstance(x, dict) else x) for x in v}
+    def get_allowable_values(field_code):
+        """Normalized allowable values the API offers for the field, or None if absent."""
+        options = allowable_options.get(field_code)
+        return None if options is None else {
+            normalize_value(option["value"] if isinstance(option, dict) else option) for option in options}
 
-    def reachable(sub, bt):
-        return {_norm(rec[sub]) for rec in combos
-                if _norm(rec["BASEPLATE_TYPE"]) == _norm(bt) and rec[sub]}
+    def get_reachable_values(dependent_field, baseplate_type):
+        """Values of the dependent field seen in sheet combinations of this baseplate type."""
+        return {normalize_value(combination[dependent_field]) for combination in combinations
+                if normalize_value(combination["BASEPLATE_TYPE"]) == normalize_value(baseplate_type) and combination[dependent_field]}
 
-    for sub in FIELDS[1:]:  # dependent fields (not BASEPLATE_TYPE itself)
-        api = vals(sub)
-        reach = reachable(sub, "Formed")
-        if api is None:
+    for dependent_field in FIELDS[1:]:  # dependent fields (not BASEPLATE_TYPE itself)
+        api_values = get_allowable_values(dependent_field)
+        reachable_values = get_reachable_values(dependent_field, "Formed")
+        if api_values is None:
             # field may be fully pinned; skip if no allowable projected
             continue
-        extra = api - reach
-        ok(not extra, f"{sub} under BASEPLATE_TYPE=Formed: API subset of sheet-reachable "
-                      f"(api={len(api)}, reach={len(reach)}, extra={sorted(extra)[:4]})")
+        extra_values = api_values - reachable_values
+        check(not extra_values, f"{dependent_field} under BASEPLATE_TYPE=Formed: API subset of sheet-reachable "
+                                f"(api={len(api_values)}, reach={len(reachable_values)}, extra={sorted(extra_values)[:4]})")
 
     # off-combination: BASEPLATE_TYPE='NONE' only has the single all-blank combo
     # (code 00); pick a dependent field and confirm 'Required' is NOT offered
-    # under NONE (the sheet's NONE row leaves sub-fields blank).
-    stn = post("/configurations/resolve-state",
-               {"series": ser, "selections": {
-                   "ALT_SIZE": sz, "PUMP_CONFIGURATION": "Pump and Baseplate",
-                   "BASEPLATE_TYPE": "NONE"}})
-    aon = stn.get("allowable_options", {}) or {}
-    align = aon.get("ALIGNMENT_LUGS")
-    align_set = None if align is None else {
-        _norm(x["value"] if isinstance(x, dict) else x) for x in align}
-    none_reach = reachable("ALIGNMENT_LUGS", "NONE")  # empty (NONE row blank)
-    if align_set is not None and not none_reach:
+    # under NONE (the sheet's NONE result leaves sub-fields blank).
+    none_state = post("/configurations/resolve-state",
+                      {"series": series_code, "selections": {
+                          "ALT_SIZE": size_code, "PUMP_CONFIGURATION": "Pump and Baseplate",
+                          "BASEPLATE_TYPE": "NONE"}})
+    none_allowable_options = none_state.get("allowable_options", {}) or {}
+    alignment_options = none_allowable_options.get("ALIGNMENT_LUGS")
+    alignment_values = None if alignment_options is None else {
+        normalize_value(option["value"] if isinstance(option, dict) else option) for option in alignment_options}
+    none_reachable_values = get_reachable_values("ALIGNMENT_LUGS", "NONE")  # empty (NONE result blank)
+    if alignment_values is not None and not none_reachable_values:
         # allow-list fails open per-field when a field has no reachable value, so
         # we only assert it never offers a value outside the sheet option domain
-        domain = {_norm(v) for v in options["ALIGNMENT_LUGS"]}
-        ok(align_set <= domain,
-           f"ALIGNMENT_LUGS under BASEPLATE_TYPE=NONE stays within option domain "
-           f"(got {sorted(align_set)})")
+        option_domain = {normalize_value(value) for value in options_by_field["ALIGNMENT_LUGS"]}
+        check(alignment_values <= option_domain,
+              f"ALIGNMENT_LUGS under BASEPLATE_TYPE=NONE stays within option domain "
+              f"(got {sorted(alignment_values)})")
 
     # on-sheet combination resolves with no baseplate conflict
-    target = next((rec for rec in combos if _norm(rec["BASEPLATE_TYPE"]) == "formed"), None)
-    if target:
-        sel = {"ALT_SIZE": sz, "PUMP_CONFIGURATION": "Pump and Baseplate"}
-        for f in FIELDS:
-            sel[f] = target[f]
-        st2 = post("/configurations/resolve-state", {"series": ser, "selections": sel})
-        conf = {(x.get("field") or "").upper() for x in (st2.get("conflicts") or [])}
-        bp_conf = sorted(f for f in conf if f in FIELDS)
-        ok(not bp_conf, f"on-sheet Formed baseplate combination has no conflict (got {bp_conf})")
+    target_combination = next((combination for combination in combinations if normalize_value(combination["BASEPLATE_TYPE"]) == "formed"), None)
+    if target_combination:
+        selections = {"ALT_SIZE": size_code, "PUMP_CONFIGURATION": "Pump and Baseplate"}
+        for field_code in FIELDS:
+            selections[field_code] = target_combination[field_code]
+        combination_state = post("/configurations/resolve-state", {"series": series_code, "selections": selections})
+        conflict_fields = {(conflict.get("field") or "").upper() for conflict in (combination_state.get("conflicts") or [])}
+        baseplate_conflicts = sorted(field_code for field_code in conflict_fields if field_code in FIELDS)
+        check(not baseplate_conflicts, f"on-sheet Formed baseplate combination has no conflict (got {baseplate_conflicts})")
 
-    conn.close()
+    connection.close()
     print("\n" + "=" * 70)
-    print(f"RESULT: {passed} passed, {failed} failed")
+    print(f"RESULT: {passed_count} passed, {failed_count} failed")
     print("=" * 70)
-    return 0 if failed == 0 else 1
+    return 0 if failed_count == 0 else 1
 
 
 if __name__ == "__main__":

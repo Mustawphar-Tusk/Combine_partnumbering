@@ -1,4 +1,16 @@
-"""D110 exhaustive Dean CONFIG DATA ACCURACY audit (Excel sheet as oracle).
+"""Purpose: D110 exhaustive accuracy audit: proves cfg.SeriesFieldOption (DEAN) equals the STD/X matrix
+of the 'Pump Constraints' sheet for every (series, size, field), with the sheet as oracle.
+Source / inputs: workbooks/Dean/PumpConfiguration_Logic_0.1.xlsm, sheet
+"Pump Constraints" (group headers on row 2, value headers + Series/Size/A number
+on row 3, data from row 4); DB table cfg.SeriesFieldOption (DEAN, IsActive=1).
+Motor-domain fields (MOTOR_DOMAIN_FIELDS) are excluded on both sides.
+Outputs / side effects: read-only; prints FAIL lines with samples and a final
+"RESULT: N passed, M failed" line.
+Run: $env:PYTHONPATH="."; uv run python scripts/audit_dean_config_accuracy.py
+Exit code: 0 iff the DB is an exact image of the sheet's STD/X matrix (no
+MISSING, EXTRA, STD-mismatch or field-presence diffs, one STD per field at most);
+1 on any failure.
+
 
 Proves, for EVERY (series, size, field), that cfg.SeriesFieldOption (DEAN) matches
 the authoritative "Pump Constraints" sheet of PumpConfiguration_Logic_0.1.xlsm
@@ -13,10 +25,7 @@ contract (norm_label field-code mapping + _norm_value value normalization) is
 reused from the loader, because that IS the agreed contract between sheet labels
 and DB codes.
 
-Expectations are derived entirely from the sheet (nothing hardcoded). Exits 0 iff
-the DB is a byte-exact image of the sheet's STD/X matrix; non-zero on any diff.
-
-Run:  $env:PYTHONPATH="."; python scripts/audit_dean_config_accuracy.py
+Expectations are derived entirely from the sheet (nothing hardcoded).
 """
 from __future__ import annotations
 
@@ -30,10 +39,10 @@ from openpyxl import load_workbook
 # Reuse ONLY the canonicalization contract from the loader (not its parse).
 from scripts.d110_load_dean_config_v01 import norm_label, _norm_value  # type: ignore
 
-CS = ('DRIVER={ODBC Driver 18 for SQL Server};SERVER=localhost;'
+CONNECTION_STRING = ('DRIVER={ODBC Driver 18 for SQL Server};SERVER=localhost;'
       'DATABASE=PumpConfiguratorDB;Trusted_Connection=yes;Encrypt=yes;'
       'TrustServerCertificate=yes;')
-WB_PATH = Path("workbooks/Dean/PumpConfiguration_Logic_0.1.xlsm")
+WORKBOOK_PATH = Path("workbooks/Dean/PumpConfiguration_Logic_0.1.xlsm")
 
 # Motor-domain fields whose AUTHORITY is the new "Motor Numbering.xlsm", NOT the
 # Pump Constraints sheet this audit oracles against. They are EXCLUDED here and
@@ -49,12 +58,12 @@ MOTOR_DOMAIN_FIELDS = {
 }
 
 
-def _col_letter(i0: int) -> str:
-    s, c = "", i0 + 1
-    while c > 0:
-        c, r = divmod(c - 1, 26)
-        s = chr(65 + r) + s
-    return s
+def _get_column_letter(zero_based_index: int) -> str:
+    column_letters, column_number = "", zero_based_index + 1
+    while column_number > 0:
+        column_number, grid_row = divmod(column_number - 1, 26)
+        column_letters = chr(65 + grid_row) + column_letters
+    return column_letters
 
 
 def parse_sheet_oracle():
@@ -64,115 +73,115 @@ def parse_sheet_oracle():
       expected: {(series, size): {field_code: {norm_value: 'STD'|'X'}}}
       meta: dict with counts + the raw (series,size) order and any anomalies.
     """
-    wb = load_workbook(WB_PATH, data_only=True, read_only=True)
-    ws = wb["Pump Constraints"]
-    grid = [list(r) for r in ws.iter_rows(min_row=1, max_row=ws.max_row,
+    workbook = load_workbook(WORKBOOK_PATH, data_only=True, read_only=True)
+    worksheet = workbook["Pump Constraints"]
+    grid = [list(grid_row) for grid_row in worksheet.iter_rows(min_row=1, max_row=worksheet.max_row,
                                           values_only=True)]
-    wb.close()
+    workbook.close()
 
-    def g(row_idx0, col_idx0):
-        row = grid[row_idx0] if 0 <= row_idx0 < len(grid) else []
-        return row[col_idx0] if 0 <= col_idx0 < len(row) else None
+    def read_cell(target_row_index, target_column_index):
+        row = grid[target_row_index] if 0 <= target_row_index < len(grid) else []
+        return row[target_column_index] if 0 <= target_column_index < len(row) else None
 
-    ncol = max((len(r) for r in grid), default=0)
-    row2 = 1  # 0-based -> sheet row 2 = group headers
-    row3 = 2  # sheet row 3 = value headers + identity
+    column_count = max((len(grid_row) for grid_row in grid), default=0)
+    group_header_row_index = 1  # 0-based -> sheet row 2 = group headers
+    value_header_row_index = 2  # sheet row 3 = value headers + identity
 
     # group header positions on row 2 (independent contiguous-left assignment)
     group_at = {}
-    for c0 in range(ncol):
-        v = g(row2, c0)
-        if v is not None and str(v).strip():
-            group_at[c0] = str(v).strip()
+    for column_index in range(column_count):
+        cell_value = read_cell(group_header_row_index, column_index)
+        if cell_value is not None and str(cell_value).strip():
+            group_at[column_index] = str(cell_value).strip()
     group_cols = sorted(group_at)
 
-    def group_for(c0):
+    def group_for(column_index):
         chosen = None
-        for gc in group_cols:
-            if gc <= c0:
-                chosen = group_at[gc]
+        for group_column in group_cols:
+            if group_column <= column_index:
+                chosen = group_at[group_column]
             else:
                 break
         return chosen
 
     # identity columns on row 3
-    id_cols = {}
-    for c0 in range(ncol):
-        v = g(row3, c0)
-        if v is None:
+    identity_columns = {}
+    for column_index in range(column_count):
+        cell_value = read_cell(value_header_row_index, column_index)
+        if cell_value is None:
             continue
-        h = str(v).strip().lower()
-        if h == "a number":
-            id_cols["a"] = c0
-        elif h == "series":
-            id_cols["series"] = c0
-        elif h == "size":
-            id_cols["size"] = c0
-    assert {"series", "size"} <= set(id_cols), f"identity cols missing: {id_cols}"
+        header_text = str(cell_value).strip().lower()
+        if header_text == "a number":
+            identity_columns["a"] = column_index
+        elif header_text == "series":
+            identity_columns["series"] = column_index
+        elif header_text == "size":
+            identity_columns["size"] = column_index
+    assert {"series", "size"} <= set(identity_columns), f"identity cols missing: {identity_columns}"
 
     # value columns -> (field_code, raw_value_header)
-    col_field = {}
-    col_value = {}
+    field_code_by_column = {}
+    value_header_by_column = {}
     unmapped_groups = set()
     mapped_fields = set()
-    for c0 in range(ncol):
-        vh = g(row3, c0)
-        if vh is None or str(vh).strip() == "":
+    for column_index in range(column_count):
+        value_header = read_cell(value_header_row_index, column_index)
+        if value_header is None or str(value_header).strip() == "":
             continue
-        if c0 in id_cols.values():
+        if column_index in identity_columns.values():
             continue
-        grp = group_for(c0)
-        if grp is None:
+        group_name = group_for(column_index)
+        if group_name is None:
             continue
-        code = norm_label(grp)
-        if code is None:
-            unmapped_groups.add(grp)
+        field_code = norm_label(group_name)
+        if field_code is None:
+            unmapped_groups.add(group_name)
             continue
-        col_field[c0] = code
-        col_value[c0] = str(vh).strip()
-        mapped_fields.add(code)
+        field_code_by_column[column_index] = field_code
+        value_header_by_column[column_index] = str(value_header).strip()
+        mapped_fields.add(field_code)
 
     # data rows 4.. (0-based 3..) while series present
     expected = {}
     order = []
-    n_cells = 0
+    raw_cell_count = 0
     dup_value_headers = 0
-    sc, zc = id_cols["series"], id_cols["size"]
-    ac = id_cols.get("a")
-    for r0 in range(3, len(grid)):
-        ser = g(r0, sc)
-        if ser is None or str(ser).strip() == "":
+    series_column, size_column = identity_columns["series"], identity_columns["size"]
+    a_number_column = identity_columns.get("a")
+    for row_index in range(3, len(grid)):
+        series_code = read_cell(row_index, series_column)
+        if series_code is None or str(series_code).strip() == "":
             continue
-        series = str(ser).strip()
-        size = g(r0, zc)
+        series = str(series_code).strip()
+        size = read_cell(row_index, size_column)
         size = str(size).strip() if size is not None else ""
         key = (series, size)
         fieldmap = expected.setdefault(key, {})
         order.append(key)
-        for c0, code in col_field.items():
+        for column_index, field_code in field_code_by_column.items():
             # Motor-domain fields are authored by Motor Numbering.xlsm, not this
             # sheet -> excluded from the Pump-Constraints oracle (see
             # MOTOR_DOMAIN_FIELDS; covered by audit_dean_motor_numbering.py).
-            if code in MOTOR_DOMAIN_FIELDS:
+            if field_code in MOTOR_DOMAIN_FIELDS:
                 continue
-            mk = g(r0, c0)
-            mk = str(mk).strip().upper() if mk is not None else ""
-            if mk not in ("STD", "X"):
+            cell_marker = read_cell(row_index, column_index)
+            cell_marker = str(cell_marker).strip().upper() if cell_marker is not None else ""
+            if cell_marker not in ("STD", "X"):
                 continue
-            nv = _norm_value(code, col_value[c0])
-            vm = fieldmap.setdefault(code, {})
-            if nv in vm:
+            normalized_value = _norm_value(field_code, value_header_by_column[column_index])
+            marker_by_value = fieldmap.setdefault(field_code, {})
+            if normalized_value in marker_by_value:
                 dup_value_headers += 1  # duplicate value header column collapses
-            vm[nv] = mk
-            n_cells += 1
+            marker_by_value[normalized_value] = cell_marker
+            raw_cell_count += 1
 
     # collapse means the stored count can be < raw cell count; recompute stored
-    stored_cells = sum(len(vm) for fm in expected.values() for vm in fm.values())
+    stored_cells = sum(len(marker_by_value) for field_markers in expected.values() for marker_by_value in field_markers.values())
     meta = {
         "models": len(expected),
-        "series": len({s for s, _ in expected}),
+        "series": len({series_code for series_code, _ in expected}),
         "fields": len(mapped_fields),
-        "raw_cells": n_cells,
+        "raw_cells": raw_cell_count,
         "stored_cells": stored_cells,
         "dup_value_headers": dup_value_headers,
         "unmapped_groups": sorted(unmapped_groups),
@@ -185,29 +194,29 @@ def read_db():
     """{(series, size): {field: {value: 'STD'|'X'}}} from DB DEAN active rows.
     Motor-domain fields (authored by Motor Numbering.xlsm) are excluded - they
     are audited by audit_dean_motor_numbering.py, not against Pump Constraints."""
-    conn = pyodbc.connect(CS)
-    c = conn.cursor()
-    dean = c.execute("SELECT PumpFamilyId FROM cfg.PumpFamily "
+    connection = pyodbc.connect(CONNECTION_STRING)
+    cursor = connection.cursor()
+    dean = cursor.execute("SELECT PumpFamilyId FROM cfg.PumpFamily "
                      "WHERE FamilyCode='DEAN'").fetchone()[0]
-    rows = c.execute(
+    rows = cursor.execute(
         "SELECT SeriesCode, SizeCode, FieldCode, OptionValue, SelectionMarker, IsStandard "
         "FROM cfg.SeriesFieldOption WHERE PumpFamilyId=? AND IsActive=1", dean
     ).fetchall()
-    conn.close()
+    connection.close()
     actual = {}
-    dup = 0
-    for ser, size, field, value, marker, is_std in rows:
+    duplicate_count = 0
+    for series_code, size, field, value, marker, is_std in rows:
         if field in MOTOR_DOMAIN_FIELDS:
             continue
-        key = (str(ser).strip(), str(size).strip() if size is not None else "")
-        mk = (marker or "").strip().upper()
-        if mk not in ("STD", "X"):
-            mk = "STD" if is_std else "X"
-        vm = actual.setdefault(key, {}).setdefault(field, {})
-        if value in vm:
-            dup += 1
-        vm[value] = mk
-    return actual, dup, len(rows)
+        key = (str(series_code).strip(), str(size).strip() if size is not None else "")
+        cell_marker = (marker or "").strip().upper()
+        if cell_marker not in ("STD", "X"):
+            cell_marker = "STD" if is_std else "X"
+        marker_by_value = actual.setdefault(key, {}).setdefault(field, {})
+        if value in marker_by_value:
+            duplicate_count += 1
+        marker_by_value[value] = cell_marker
+    return actual, duplicate_count, len(rows)
 
 
 def main():
@@ -229,19 +238,19 @@ def main():
 
     passed = failed = 0
 
-    def ok(cond, msg):
+    def check(condition, message):
         nonlocal passed, failed
-        if cond:
+        if condition:
             passed += 1
         else:
             failed += 1
-            print(f"  [FAIL] {msg}")
+            print(f"  [FAIL] {message}")
 
     # (0) structural: same set of (series,size) models, and no DB dup
     exp_models = set(expected)
     act_models = set(actual)
-    ok(db_dup == 0, f"DB has duplicate (model,field,value) rows: {db_dup}")
-    ok(exp_models == act_models,
+    check(db_dup == 0, f"DB has duplicate (model,field,value) rows: {db_dup}")
+    check(exp_models == act_models,
        f"model set differs: only-sheet={sorted(exp_models - act_models)[:8]} "
        f"only-db={sorted(act_models - exp_models)[:8]}")
 
@@ -253,42 +262,42 @@ def main():
 
     all_models = sorted(exp_models | act_models)
     for key in all_models:
-        ef = expected.get(key, {})
-        af = actual.get(key, {})
-        for field in set(ef) | set(af):
-            ev = ef.get(field)
-            av = af.get(field)
-            if ev is None:
+        expected_fields = expected.get(key, {})
+        actual_fields = actual.get(key, {})
+        for field in set(expected_fields) | set(actual_fields):
+            expected_values = expected_fields.get(field)
+            actual_values = actual_fields.get(field)
+            if expected_values is None:
                 field_missing.append((key, field, "DB-only-field"))
-                for val in av:
-                    extra.append((key, field, val, av[val]))
+                for option_value in actual_values:
+                    extra.append((key, field, option_value, actual_values[option_value]))
                 continue
-            if av is None:
+            if actual_values is None:
                 field_missing.append((key, field, "sheet-only-field"))
-                for val in ev:
-                    missing.append((key, field, val, ev[val]))
+                for option_value in expected_values:
+                    missing.append((key, field, option_value, expected_values[option_value]))
                 continue
-            for val in set(ev) | set(av):
-                em = ev.get(val)
-                am = av.get(val)
-                if em is not None and am is None:
-                    missing.append((key, field, val, em))
-                elif am is not None and em is None:
-                    extra.append((key, field, val, am))
-                elif em != am:
-                    std_mismatch.append((key, field, val, f"sheet={em} db={am}"))
+            for option_value in set(expected_values) | set(actual_values):
+                expected_marker = expected_values.get(option_value)
+                actual_marker = actual_values.get(option_value)
+                if expected_marker is not None and actual_marker is None:
+                    missing.append((key, field, option_value, expected_marker))
+                elif actual_marker is not None and expected_marker is None:
+                    extra.append((key, field, option_value, actual_marker))
+                elif expected_marker != actual_marker:
+                    std_mismatch.append((key, field, option_value, f"sheet={expected_marker} db={actual_marker}"))
 
     print("\n=== per-(model,field) exact equality ===")
-    ok(len(missing) == 0, f"{len(missing)} MISSING (sheet has, DB lacks)")
-    ok(len(extra) == 0, f"{len(extra)} EXTRA (DB has, sheet lacks)")
-    ok(len(std_mismatch) == 0, f"{len(std_mismatch)} STD/marker mismatches")
-    ok(len(field_missing) == 0, f"{len(field_missing)} whole-field presence diffs")
+    check(len(missing) == 0, f"{len(missing)} MISSING (sheet has, DB lacks)")
+    check(len(extra) == 0, f"{len(extra)} EXTRA (DB has, sheet lacks)")
+    check(len(std_mismatch) == 0, f"{len(std_mismatch)} STD/marker mismatches")
+    check(len(field_missing) == 0, f"{len(field_missing)} whole-field presence diffs")
 
-    def sample(lst, n=12):
-        for item in lst[:n]:
+    def sample(items, limit=12):
+        for item in items[:limit]:
             print("     ", item)
-        if len(lst) > n:
-            print(f"      ... (+{len(lst) - n} more)")
+        if len(items) > limit:
+            print(f"      ... (+{len(items) - limit} more)")
 
     if missing:
         print("  -- MISSING sample --"); sample(missing)
@@ -300,23 +309,23 @@ def main():
         print("  -- FIELD-PRESENCE sample --"); sample(field_missing)
 
     # (4) STD-count parity (exactly one authoritative STD count from the sheet)
-    exp_std = sum(1 for fm in expected.values() for vm in fm.values()
-                  for mk in vm.values() if mk == "STD")
-    act_std = sum(1 for fm in actual.values() for vm in fm.values()
-                  for mk in vm.values() if mk == "STD")
+    exp_std = sum(1 for field_markers in expected.values() for marker_by_value in field_markers.values()
+                  for cell_marker in marker_by_value.values() if cell_marker == "STD")
+    act_std = sum(1 for field_markers in actual.values() for marker_by_value in field_markers.values()
+                  for cell_marker in marker_by_value.values() if cell_marker == "STD")
     print("\n=== STD-flag parity ===")
-    ok(exp_std == act_std, f"STD count differs: sheet={exp_std} db={act_std}")
+    check(exp_std == act_std, f"STD count differs: sheet={exp_std} db={act_std}")
     print(f"  sheet STD cells={exp_std}  db STD rows={act_std}")
 
     # (5) each model that has any STD field: at most one STD per field
     multi_std = []
-    for key, fm in actual.items():
-        for field, vm in fm.items():
-            stds = [v for v, mk in vm.items() if mk == "STD"]
+    for key, field_markers in actual.items():
+        for field, marker_by_value in field_markers.items():
+            stds = [cell_value for cell_value, cell_marker in marker_by_value.items() if cell_marker == "STD"]
             if len(stds) > 1:
                 multi_std.append((key, field, stds))
     print("\n=== at most one STD per (model,field) ===")
-    ok(len(multi_std) == 0, f"{len(multi_std)} (model,field) with >1 STD")
+    check(len(multi_std) == 0, f"{len(multi_std)} (model,field) with >1 STD")
     if multi_std:
         sample(multi_std)
 

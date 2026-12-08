@@ -1,10 +1,8 @@
 """Exhaustive free-edit batch audit for ANY Fybroc series.
 
-Usage:
-    python scripts/audit_series_batch.py [SERIES]   (default 1500)
-
-Drives the exact two calls the configurator UI makes, for EVERY option of EVERY
-field of the given series:
+Purpose: drive the exact two calls the configurator UI makes, for EVERY option of
+EVERY field of the given series (very large option lists are sampled up to a
+per-field cap):
   1. POST /configurations/resolve-state (set the option from the STD seed)
   2. POST /configured-products/resolve   (resolve + price the settled config)
 
@@ -13,7 +11,19 @@ only appear in combination, and prints a per-component C/F (Contact Factory)
 pricing-gap summary. If this audit is green, any UI "error to fetch" for the
 series is client-side, not server-side.
 
-Requires the API on 127.0.0.1:8080. Exit 0 if no errors, non-zero otherwise.
+Source / inputs: the FYBROC v2 API on 127.0.0.1:8080; command-line arguments
+SERIES (default 1500) and an optional per-field option cap (default 40,
+0 = test every option). No database or workbook is read directly.
+
+Outputs / side effects: prints the audit report. The resolve calls register
+configured products through the API (requested_by "audit_series_batch"); no
+files are written.
+
+Run (API on 127.0.0.1:8080):
+    uv run python scripts/audit_series_batch.py [SERIES] [CAP]
+
+Exit code: 0 if no errors; 2 if any resolve-state, invalid-state, resolve or
+cumulative error was found; 1 if the API is unreachable or the STD seed fails.
 """
 import json
 import sys
@@ -24,160 +34,160 @@ import urllib.request
 BASE = "http://127.0.0.1:8080/api/v2/families/FYBROC"
 
 
-def post(path, p, timeout=300):
+def post(path, payload, timeout=300):
     # Generous timeout: the 5500 (vertical) resolve/pricing path can take several
     # seconds per call, and under a back-to-back batch the single dev API worker
     # serializes requests - a short client timeout would report a spurious error
     # for a call the server is still (correctly) processing.
-    req = urllib.request.Request(
-        BASE + path, data=json.dumps(p).encode(),
+    request = urllib.request.Request(
+        BASE + path, data=json.dumps(payload).encode(),
         headers={"Content-Type": "application/json"})
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            return r.status, json.loads(r.read()), None
-    except urllib.error.HTTPError as e:
-        return e.code, None, e.read().decode()[:600]
-    except Exception as e:
-        return -1, None, f"{type(e).__name__}: {e}"
+        with urllib.request.urlopen(request, timeout=timeout) as http_response:
+            return http_response.status, json.loads(http_response.read()), None
+    except urllib.error.HTTPError as error:
+        return error.code, None, error.read().decode()[:600]
+    except Exception as error:
+        return -1, None, f"{type(error).__name__}: {error}"
 
 
-def _wait(series):
+def wait_for_api(series):
     for _ in range(60):
-        st, _, _ = post("/configurations/resolve-state",
+        status, _, _ = post("/configurations/resolve-state",
                         {"series": series, "selections": {}})
-        if st == 200:
+        if status == 200:
             return True
         time.sleep(1)
     return False
 
 
-def _sample_options(opts, cap):
+def sample_options(options, cap):
     """For very large option lists (e.g. LENGTH has 183 options), test a
     representative subset so the exhaustive matrix stays bounded: keep the
     first, last, and an evenly-spaced sample in between, up to `cap`. Fields
     at or under the cap are tested in full. Returns (subset, sampled?)."""
-    n = len(opts)
-    if cap <= 0 or n <= cap:
-        return opts, False
-    idxs = sorted(set([0, n - 1] +
-                      [round(i * (n - 1) / (cap - 1)) for i in range(cap)]))
-    return [opts[i] for i in idxs], True
+    count = len(options)
+    if cap <= 0 or count <= cap:
+        return options, False
+    indexes = sorted(set([0, count - 1] +
+                      [round(i * (count - 1) / (cap - 1)) for i in range(cap)]))
+    return [options[i] for i in indexes], True
 
 
 def run_series(series, cap=40):
-    st, seed, err = post("/configurations/resolve-state",
+    status, seed_state, error_text = post("/configurations/resolve-state",
                          {"series": series, "selections": {}})
-    if st != 200 or not seed:
-        print(f"FAIL: {series} STD seed failed ({st}) {err}")
+    if status != 200 or not seed_state:
+        print(f"FAIL: {series} STD seed failed ({status}) {error_text}")
         return 1
-    if not seed.get("valid"):
-        print(f"FAIL: {series} seed valid=False errors={seed.get('errors')}")
+    if not seed_state.get("valid"):
+        print(f"FAIL: {series} seed valid=False errors={seed_state.get('errors')}")
         return 1
 
-    base = dict(seed["selections"])
-    allow = seed["allowable_options"]
-    ordered = seed["ordered_fields"]
+    base_selections = dict(seed_state["selections"])
+    allowed_options_by_field = seed_state["allowable_options"]
+    ordered_fields = seed_state["ordered_fields"]
 
     state_errors = []    # (field, value, status, err)
     invalid = []         # (field, value, errors)
     resolve_errors = []  # (field, value, status, err)
     cf_by_field = {}     # field -> {option: [C/F components]}
 
-    n_state = 0
-    n_resolve = 0
+    resolve_state_call_count = 0
+    resolve_call_count = 0
     sampled_fields = []
 
     # PASS 1 - every option in isolation from the STD seed (large fields sampled).
-    for fc in ordered:
-        opts_all = allow.get(fc, [])
-        opts, was_sampled = _sample_options(opts_all, cap)
+    for field_code in ordered_fields:
+        all_options = allowed_options_by_field.get(field_code, [])
+        options, was_sampled = sample_options(all_options, cap)
         if was_sampled:
-            sampled_fields.append((fc, len(opts_all), len(opts)))
-        for val in opts:
-            n_state += 1
-            sel = dict(base)
-            sel[fc] = val
-            st, data, err = post(
+            sampled_fields.append((field_code, len(all_options), len(options)))
+        for option_value in options:
+            resolve_state_call_count += 1
+            selections = dict(base_selections)
+            selections[field_code] = option_value
+            status, state_response, error_text = post(
                 "/configurations/resolve-state",
-                {"series": series, "selections": sel, "changed_field": fc})
-            if st != 200:
-                state_errors.append((fc, val, st, err)); continue
-            if not data.get("valid"):
-                invalid.append((fc, val, data.get("errors"))); continue
+                {"series": series, "selections": selections, "changed_field": field_code})
+            if status != 200:
+                state_errors.append((field_code, option_value, status, error_text)); continue
+            if not state_response.get("valid"):
+                invalid.append((field_code, option_value, state_response.get("errors"))); continue
 
-            rsel = dict(data["selections"])
-            codes = {k: v for k, v in data.get("resolved_codes", {}).items() if v}
-            n_resolve += 1
-            st2, r2, err2 = post(
+            resolved_selections = dict(state_response["selections"])
+            segment_codes = {segment_name: segment_value for segment_name, segment_value in state_response.get("resolved_codes", {}).items() if segment_value}
+            resolve_call_count += 1
+            resolve_status, resolve_response, resolve_error_text = post(
                 "/configured-products/resolve",
-                {"series": series, "selections": {"SERIES": series, **rsel},
-                 "segment_codes": codes, "requested_by": "audit_series_batch"})
-            if st2 != 200 or r2 is None:
-                resolve_errors.append((fc, val, st2, err2)); continue
-            cfs = [c["component"] for c in r2.get("component_pricing", [])
-                   if c.get("status") == "C/F"]
-            if cfs:
-                cf_by_field.setdefault(fc, {})[val] = cfs
+                {"series": series, "selections": {"SERIES": series, **resolved_selections},
+                 "segment_codes": segment_codes, "requested_by": "audit_series_batch"})
+            if resolve_status != 200 or resolve_response is None:
+                resolve_errors.append((field_code, option_value, resolve_status, resolve_error_text)); continue
+            call_factory_components = [component["component"] for component in resolve_response.get("component_pricing", [])
+                   if component.get("status") == "C/F"]
+            if call_factory_components:
+                cf_by_field.setdefault(field_code, {})[option_value] = call_factory_components
 
     # PASS 2 - cumulative (carry each pick forward).
-    cum = dict(base)
-    cum_errors = []
-    for fc in ordered:
-        opts = allow.get(fc, [])
-        if not opts:
+    cumulative_selections = dict(base_selections)
+    cumulative_errors = []
+    for field_code in ordered_fields:
+        options = allowed_options_by_field.get(field_code, [])
+        if not options:
             continue
-        cum[fc] = opts[0]
-        st, data, err = post(
+        cumulative_selections[field_code] = options[0]
+        status, state_response, error_text = post(
             "/configurations/resolve-state",
-            {"series": series, "selections": cum, "changed_field": fc})
-        if st != 200:
-            cum_errors.append((fc, opts[0], st, err)); continue
-        if not data.get("valid"):
-            cum_errors.append((fc, opts[0], "invalid", data.get("errors"))); continue
-        cum = dict(data["selections"])
+            {"series": series, "selections": cumulative_selections, "changed_field": field_code})
+        if status != 200:
+            cumulative_errors.append((field_code, options[0], status, error_text)); continue
+        if not state_response.get("valid"):
+            cumulative_errors.append((field_code, options[0], "invalid", state_response.get("errors"))); continue
+        cumulative_selections = dict(state_response["selections"])
 
     print("=" * 74)
     print(f"{series} EXHAUSTIVE BATCH AUDIT")
     print("=" * 74)
-    print(f"fields={len(ordered)}  resolve-state calls={n_state}  "
-          f"resolve calls={n_resolve}  (option cap={cap})")
+    print(f"fields={len(ordered_fields)}  resolve-state calls={resolve_state_call_count}  "
+          f"resolve calls={resolve_call_count}  (option cap={cap})")
     if sampled_fields:
         print("large fields sampled (tested subset, not every option):")
-        for fc, total, took in sampled_fields:
-            print(f"   {fc}: {took} of {total} options")
+        for field_code, total, taken_count in sampled_fields:
+            print(f"   {field_code}: {taken_count} of {total} options")
 
-    def _dump(title, rows):
+    def print_rows(title, rows):
         print(f"\n{title}: {len(rows)}")
-        for r in rows[:60]:
-            print("   ", r)
+        for row in rows[:60]:
+            print("   ", row)
 
-    _dump("resolve-state ERRORS (non-200)", state_errors)
-    _dump("invalid=True states", invalid)
-    _dump("resolve (pricing) ERRORS (non-200)", resolve_errors)
-    _dump("cumulative-pass ERRORS", cum_errors)
+    print_rows("resolve-state ERRORS (non-200)", state_errors)
+    print_rows("invalid=True states", invalid)
+    print_rows("resolve (pricing) ERRORS (non-200)", resolve_errors)
+    print_rows("cumulative-pass ERRORS", cumulative_errors)
 
-    comp_cf = {}
-    for _fc, per_opt in cf_by_field.items():
-        for _opt, comps in per_opt.items():
-            for c in comps:
-                comp_cf[c] = comp_cf.get(c, 0) + 1
+    component_cf_counts = {}
+    for _field_code, per_option in cf_by_field.items():
+        for _option, components in per_option.items():
+            for component in components:
+                component_cf_counts[component] = component_cf_counts.get(component, 0) + 1
     print(f"\nComponent C/F frequency across {series} option tests (informational):")
-    for comp, n in sorted(comp_cf.items(), key=lambda kv: -kv[1]):
-        print(f"   {comp:<28} C/F in {n} tested configs")
+    for component_name, count in sorted(component_cf_counts.items(), key=lambda key_value_pair: -key_value_pair[1]):
+        print(f"   {component_name:<28} C/F in {count} tested configs")
 
-    total_err = (len(state_errors) + len(invalid)
-                 + len(resolve_errors) + len(cum_errors))
+    total_error_count = (len(state_errors) + len(invalid)
+                 + len(resolve_errors) + len(cumulative_errors))
     print("\n" + "=" * 74)
-    print(f"RESULT ({series}): {total_err} ERRORS")
+    print(f"RESULT ({series}): {total_error_count} ERRORS")
     print("=" * 74)
-    return 0 if total_err == 0 else 2
+    return 0 if total_error_count == 0 else 2
 
 
 def main():
     series = sys.argv[1] if len(sys.argv) > 1 else "1500"
     # Optional 2nd arg = per-field option cap (0 = no cap, test every option).
     cap = int(sys.argv[2]) if len(sys.argv) > 2 else 40
-    if not _wait(series):
+    if not wait_for_api(series):
         print("FAIL: API server not reachable on 127.0.0.1:8080")
         return 1
     return run_series(series, cap=cap)

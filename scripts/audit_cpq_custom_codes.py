@@ -1,6 +1,13 @@
-"""CPQ A4 audit - governed per-grouping custom-code mirror. Self-cleaning, FULL.
+"""Audit the CPQ A4 governed per-grouping custom-segment-code mirror.
 
-Verifies against a running dev-mock API (default http://127.0.0.1:8080; --base):
+Purpose: prove that minting custom segment codes through the v2 API is
+deterministic, per-grouping, fixed-width base-36, next-after-max, collision-free
+and never changes an authoritative Dean part number. Self-cleaning, FULL mode.
+
+Source / inputs: a running dev-mock API (default http://127.0.0.1:8080,
+override with --base URL) and SQL Server PumpConfiguratorDB tables
+stg.SegmentCombinationImport and cfg.CustomSegmentCode.
+Checks:
   1. Reuse determinism: same spec -> same code; different spec -> different,
      strictly-incrementing code (next-after-max).
   2. Per-grouping independence: the same spec in two groupings mints from each
@@ -12,147 +19,153 @@ Verifies against a running dev-mock API (default http://127.0.0.1:8080; --base):
      fails closed (409), never collides.
   5. NO real-custom collision anywhere (DB invariant; fails closed).
   6. Authoritative PN byte-UNCHANGED: a Dean resolve PN before == after minting.
-Cleans up every cfg.CustomSegmentCode row it created.
 
-Usage: uv run python scripts/audit_cpq_custom_codes.py [--base URL]
+Outputs / side effects: mints rows in cfg.CustomSegmentCode through the API and
+then deletes every row it created (SpecText containing this run's id).
+Prints one PASS/FAIL line per check.
+
+Run (API on 127.0.0.1:8080):
+    uv run python scripts/audit_cpq_custom_codes.py [--base URL]
+
+Exit code: 0 iff every check passes, otherwise 1.
 """
 import json, sys, urllib.error, urllib.request, uuid, hashlib
 import pyodbc
 
-_base = "http://127.0.0.1:8080"
-for i, a in enumerate(sys.argv):
-    if a == "--base" and i + 1 < len(sys.argv):
-        _base = sys.argv[i + 1]
-BASE = _base.rstrip("/") + "/api/v2"
+base_url = "http://127.0.0.1:8080"
+for i, argument in enumerate(sys.argv):
+    if argument == "--base" and i + 1 < len(sys.argv):
+        base_url = sys.argv[i + 1]
+BASE = base_url.rstrip("/") + "/api/v2"
 CONN = ("DRIVER={ODBC Driver 18 for SQL Server};SERVER=localhost;"
         "DATABASE=PumpConfiguratorDB;Trusted_Connection=yes;Encrypt=yes;TrustServerCertificate=yes;")
-RUN = uuid.uuid4().hex[:8]
+RUN = uuid.uuid4().hex[:8]  # unique tag so cleanup removes only this run's rows
 DIGITS = set("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ")
 
 
 def call(method, path, *, body=None):
     data = json.dumps(body).encode() if body is not None else None
-    req = urllib.request.Request(BASE + path, data=data, method=method)
-    req.add_header("Content-Type", "application/json")
+    request = urllib.request.Request(BASE + path, data=data, method=method)
+    request.add_header("Content-Type", "application/json")
     try:
-        with urllib.request.urlopen(req, timeout=60) as r:
-            raw = r.read().decode()
-            return r.status, (json.loads(raw) if raw.strip() else None)
-    except urllib.error.HTTPError as e:
-        raw = e.read().decode()
-        return e.code, (json.loads(raw) if raw.strip() else None)
+        with urllib.request.urlopen(request, timeout=60) as response:
+            raw = response.read().decode()
+            return response.status, (json.loads(raw) if raw.strip() else None)
+    except urllib.error.HTTPError as error:
+        raw = error.read().decode()
+        return error.code, (json.loads(raw) if raw.strip() else None)
 
 
-def b36(code):
-    n = 0
-    for ch in code:
-        n = n * 36 + "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ".index(ch)
-    return n
+def decode_base36(code):
+    value = 0
+    for character in code:
+        value = value * 36 + "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ".index(character)
+    return value
 
 
 results = []
-def ok(name, cond, detail=""):
-    results.append((name, bool(cond)))
-    print(("PASS" if cond else "FAIL"), name, "-", detail)
+def check(name, condition, detail=""):
+    results.append((name, bool(condition)))
+    print(("PASS" if condition else "FAIL"), name, "-", detail)
 
 
-def real_max(seg):
-    c = pyodbc.connect(CONN, autocommit=True)
+def read_real_max(segment_code):
+    connection = pyodbc.connect(CONN, autocommit=True)
     try:
-        cur = c.cursor()
-        mx = cur.execute("SELECT MAX(SegmentValue) FROM stg.SegmentCombinationImport "
-                         "WHERE FamilyCode='DEAN' AND SegmentCode=?", seg).fetchval()
-        return mx
+        cursor = connection.cursor()
+        max_value = cursor.execute("SELECT MAX(SegmentValue) FROM stg.SegmentCombinationImport "
+                                   "WHERE FamilyCode='DEAN' AND SegmentCode=?", segment_code).fetchval()
+        return max_value
     finally:
-        c.close()
+        connection.close()
 
 
-def mint(seg, spec):
+def mint_custom_code(segment_code, spec_text):
     return call("POST", "/families/DEAN/custom-segment-codes",
-                body={"segment_code": seg, "spec_text": spec})
+                body={"segment_code": segment_code, "spec_text": spec_text})
 
 
 def main():
     # Authoritative Dean PN BEFORE (byte-unchanged check).
-    _, se = call("POST", "/families/DEAN/configurations/resolve-state",
-                 body={"series": "RA3146", "selections": {}})
-    sel = se.get("selections", {})
-    _, r_before = call("POST", "/families/DEAN/configured-products/resolve",
-                       body={"series": "RA3146", "selections": {"SERIES": "RA3146", **sel}})
-    pn_before = r_before.get("part_number")
+    _, state_response = call("POST", "/families/DEAN/configurations/resolve-state",
+                             body={"series": "RA3146", "selections": {}})
+    selections = state_response.get("selections", {})
+    _, resolve_before = call("POST", "/families/DEAN/configured-products/resolve",
+                             body={"series": "RA3146", "selections": {"SERIES": "RA3146", **selections}})
+    part_number_before = resolve_before.get("part_number")
 
     spec_a = f"Hastelloy C wet end {RUN}"
     spec_b = f"Titanium wet end {RUN}"
 
-    wmax = real_max("WET_END_OPTIONS")
-    st1, m1 = mint("WET_END_OPTIONS", spec_a)
-    ok("mint 201/200", st1 == 200, f"status={st1}")
-    code_a = m1.get("custom_code")
-    ok("minted code is width-4 base-36", code_a and len(code_a) == 4 and set(code_a) <= DIGITS, code_a)
-    ok("minted = realMax+1 (next-after-max)", b36(code_a) == b36(wmax) + 1,
-       f"{code_a}({b36(code_a)}) vs realMax {wmax}({b36(wmax)})+1")
-    ok("first mint not existing", m1.get("was_existing") is False)
+    wet_end_max = read_real_max("WET_END_OPTIONS")
+    status_first, mint_first = mint_custom_code("WET_END_OPTIONS", spec_a)
+    check("mint 201/200", status_first == 200, f"status={status_first}")
+    code_a = mint_first.get("custom_code")
+    check("minted code is width-4 base-36", code_a and len(code_a) == 4 and set(code_a) <= DIGITS, code_a)
+    check("minted = realMax+1 (next-after-max)", decode_base36(code_a) == decode_base36(wet_end_max) + 1,
+          f"{code_a}({decode_base36(code_a)}) vs realMax {wet_end_max}({decode_base36(wet_end_max)})+1")
+    check("first mint not existing", mint_first.get("was_existing") is False)
 
-    _, m1b = mint("WET_END_OPTIONS", spec_a)
-    ok("reuse same spec -> same code", m1b.get("custom_code") == code_a and m1b.get("was_existing") is True,
-       f"{m1b.get('custom_code')}")
+    _, mint_repeat = mint_custom_code("WET_END_OPTIONS", spec_a)
+    check("reuse same spec -> same code", mint_repeat.get("custom_code") == code_a and mint_repeat.get("was_existing") is True,
+          f"{mint_repeat.get('custom_code')}")
 
-    _, m2 = mint("WET_END_OPTIONS", spec_b)
-    code_b = m2.get("custom_code")
-    ok("different spec -> strictly incrementing code", b36(code_b) == b36(code_a) + 1,
-       f"{code_a} -> {code_b}")
+    _, mint_second = mint_custom_code("WET_END_OPTIONS", spec_b)
+    code_b = mint_second.get("custom_code")
+    check("different spec -> strictly incrementing code", decode_base36(code_b) == decode_base36(code_a) + 1,
+          f"{code_a} -> {code_b}")
 
     # Per-grouping independence: same spec in IMPELLER mints from ITS sequence.
-    imax = real_max("IMPELLER_OPTIONS")
-    _, mi = mint("IMPELLER_OPTIONS", spec_a)
-    code_i = mi.get("custom_code")
-    ok("per-grouping independence (IMPELLER own sequence)",
-       code_i and len(code_i) == 2 and b36(code_i) == b36(imax) + 1,
-       f"IMPELLER {code_i}({b36(code_i) if code_i else '?'}) vs realMax {imax}+1")
+    impeller_max = read_real_max("IMPELLER_OPTIONS")
+    _, mint_impeller = mint_custom_code("IMPELLER_OPTIONS", spec_a)
+    code_impeller = mint_impeller.get("custom_code")
+    check("per-grouping independence (IMPELLER own sequence)",
+          code_impeller and len(code_impeller) == 2 and decode_base36(code_impeller) == decode_base36(impeller_max) + 1,
+          f"IMPELLER {code_impeller}({decode_base36(code_impeller) if code_impeller else '?'}) vs realMax {impeller_max}+1")
 
     # Full grouping fails closed (BASEPLATE real max 'ZZ').
-    st_full, full = mint("BASEPLATE_OPTIONS", spec_a)
-    ok("full grouping fails closed (409)", st_full == 409, f"status={st_full}")
+    status_full, full_response = mint_custom_code("BASEPLATE_OPTIONS", spec_a)
+    check("full grouping fails closed (409)", status_full == 409, f"status={status_full}")
 
     # Authoritative PN byte-UNCHANGED after minting.
-    _, r_after = call("POST", "/families/DEAN/configured-products/resolve",
-                      body={"series": "RA3146", "selections": {"SERIES": "RA3146", **sel}})
-    ok("authoritative PN byte-unchanged", r_after.get("part_number") == pn_before,
-       f"{pn_before} == {r_after.get('part_number')}")
+    _, resolve_after = call("POST", "/families/DEAN/configured-products/resolve",
+                            body={"series": "RA3146", "selections": {"SERIES": "RA3146", **selections}})
+    check("authoritative PN byte-unchanged", resolve_after.get("part_number") == part_number_before,
+          f"{part_number_before} == {resolve_after.get('part_number')}")
 
     # Library lists the minted codes.
-    _, lib = call("GET", "/families/DEAN/custom-segment-codes?segment_code=WET_END_OPTIONS")
-    libcodes = {x["custom_code"] for x in lib.get("custom_codes", [])}
-    ok("library lists minted WET_END codes", {code_a, code_b} <= libcodes, str(sorted(libcodes))[:80])
+    _, library = call("GET", "/families/DEAN/custom-segment-codes?segment_code=WET_END_OPTIONS")
+    library_codes = {entry["custom_code"] for entry in library.get("custom_codes", [])}
+    check("library lists minted WET_END codes", {code_a, code_b} <= library_codes, str(sorted(library_codes))[:80])
 
     # DB invariant: no SegmentValue collision between real and custom per (family, grouping).
-    collisions = collision_count()
-    ok("NO real-custom collision anywhere", collisions == 0, f"collisions={collisions}")
+    collisions = count_collisions()
+    check("NO real-custom collision anywhere", collisions == 0, f"collisions={collisions}")
 
-    cleanup()
-    passed = sum(1 for _, c in results if c)
-    print(f"\nCPQ A4 CUSTOM-CODE AUDIT: {passed}/{len(results)} checks passed")
-    return 0 if passed == len(results) else 1
+    delete_minted_codes()
+    passed_count = sum(1 for _, is_passed in results if is_passed)
+    print(f"\nCPQ A4 CUSTOM-CODE AUDIT: {passed_count}/{len(results)} checks passed")
+    return 0 if passed_count == len(results) else 1
 
 
-def collision_count():
-    c = pyodbc.connect(CONN, autocommit=True)
+def count_collisions():
+    connection = pyodbc.connect(CONN, autocommit=True)
     try:
-        return c.cursor().execute(
+        return connection.cursor().execute(
             "SELECT COUNT(*) FROM cfg.CustomSegmentCode csc "
             "JOIN stg.SegmentCombinationImport sci "
             "  ON sci.FamilyCode = csc.FamilyCode AND sci.SegmentCode = csc.SegmentCode "
             " AND sci.SegmentValue = csc.SegmentValue").fetchval()
     finally:
-        c.close()
+        connection.close()
 
 
-def cleanup():
-    c = pyodbc.connect(CONN, autocommit=True)
+def delete_minted_codes():
+    connection = pyodbc.connect(CONN, autocommit=True)
     try:
-        c.cursor().execute("DELETE FROM cfg.CustomSegmentCode WHERE SpecText LIKE ?", f"%{RUN}%")
+        connection.cursor().execute("DELETE FROM cfg.CustomSegmentCode WHERE SpecText LIKE ?", f"%{RUN}%")
     finally:
-        c.close()
+        connection.close()
 
 
 if __name__ == "__main__":

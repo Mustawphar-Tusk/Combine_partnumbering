@@ -1,4 +1,12 @@
-"""F120.5c - Fybroc FieldOptionDependency (IMPELLER_TRIM) vs ConstraintTable4 Diff.
+"""Purpose: F120.5c - compare the SQL cfg.FieldOptionDependency rows for IMPELLER_TRIM with the Rev0.3
+ConstraintTable4 compiled model, per (SIZE, trim) pair.
+Source / inputs: docs/evidence/F120/FYBROC_CONSTRAINT_MODEL.json (already compiled, reused) and
+docs/evidence/F120/FYBROC_SQL_METADATA_SNAPSHOT.json (already extracted, reused); git state of
+--repo-root for the commit stamp.
+Outputs / side effects: writes FYBROC_IMPELLERTRIM_DEPENDENCY_DIFF.{json,txt} to docs/evidence/F120
+(or --evidence-dir) and prints a JSON summary (pair count, classification counts). No database access.
+Run: uv run python scripts/compile_fybroc_impellertrim_dependency_diff.py [--repo-root <path>] [--evidence-dir <path>]
+Exit code: 0 on completion; SystemExit with a message if ConstraintTable4 is missing or unresolved.
 
 Roadmap anchor
 --------------
@@ -39,13 +47,6 @@ constraints, and ConstraintTable4's absence of a series dimension means
 against. Classification corrected from DEPRECATED to
 SERIES_STRUCTURAL_GAP for all SQL rows whose only active series is 5500
 and whose size does not appear in CT4 at all.
-
-Inputs:
-  docs/evidence/F120/FYBROC_CONSTRAINT_MODEL.json (already compiled, reused)
-  docs/evidence/F120/FYBROC_SQL_METADATA_SNAPSHOT.json (already extracted, reused)
-
-Outputs:
-  docs/evidence/F120/FYBROC_IMPELLERTRIM_DEPENDENCY_DIFF.{json,txt}
 """
 
 from __future__ import annotations
@@ -125,15 +126,15 @@ def build_diff(evidence_dir: Path, repo_root: Path) -> dict[str, Any]:
     # SQL side: (normalized size, normalized trim) -> set of series with an
     # active dependency row (series dimension collapsed - see docstring).
     sql_pairs: dict[tuple[str, str], set[str]] = {}
-    for r in sql_snapshot["field_option_dependencies"]:
-        if r["target_field_code"] != "IMPELLER_TRIM" or not r["is_active"]:
+    for record in sql_snapshot["field_option_dependencies"]:
+        if record["target_field_code"] != "IMPELLER_TRIM" or not record["is_active"]:
             continue
-        context = json.loads(r["context_json"]) if r["context_json"] else {}
+        context = json.loads(record["context_json"]) if record["context_json"] else {}
         size = context.get("SIZE")
         if size is None:
             continue
-        key = (normalize(size), normalize(r["target_display_value"]))
-        sql_pairs.setdefault(key, set()).add(r["series_code"])
+        key = (normalize(size), normalize(record["target_display_value"]))
+        sql_pairs.setdefault(key, set()).add(record["series_code"])
 
     all_keys = sorted(set(rev03_pairs) | set(sql_pairs))
     counts = {
@@ -148,9 +149,9 @@ def build_diff(evidence_dir: Path, repo_root: Path) -> dict[str, Any]:
         in_sql = (size, trim) in sql_pairs
         if in_rev03 and in_sql:
             allowed_text = rev03_pairs[(size, trim)]
-            cls = "UNCHANGED" if str(allowed_text).strip().lower() == "allowed" else "NEEDS_ENGINEERING_REVIEW"
+            classification_label = "UNCHANGED" if str(allowed_text).strip().lower() == "allowed" else "NEEDS_ENGINEERING_REVIEW"
         elif in_rev03:
-            cls = "NEW"
+            classification_label = "NEW"
         else:
             # SQL-only: SQL has a dependency row for this (size, trim) pair but
             # CT4 does not. CT4 is the authoritative allowed-trim table per size.
@@ -163,13 +164,13 @@ def build_diff(evidence_dir: Path, repo_root: Path) -> dict[str, Any]:
             # (confirmed engineering finding) - the 5500 series structural split
             # does not change this classification since all 19 CT4 sizes appear
             # in both 5500 SQL rows and CT4.
-            cls = "SQL_OVER_PERMISSIVE"
-        counts[cls] += 1
+            classification_label = "SQL_OVER_PERMISSIVE"
+        counts[classification_label] += 1
         rows.append({
             "size": size, "impeller_trim": trim,
             "rev03_allowed_text": rev03_pairs.get((size, trim)),
             "sql_series_with_active_dependency": sorted(sql_pairs.get((size, trim), set())),
-            "classification": cls,
+            "classification": classification_label,
         })
 
     return {
@@ -198,7 +199,7 @@ def build_diff(evidence_dir: Path, repo_root: Path) -> dict[str, Any]:
     }
 
 
-def _banner(title: str) -> str:
+def build_banner(title: str) -> str:
     line = "=" * 140
     return f"{line}\r\n{title}\r\n{line}\r\n\r\n"
 
@@ -209,23 +210,23 @@ def write_outputs(evidence_dir: Path, result: dict[str, Any]) -> None:
         json.dumps(payload, indent=2, ensure_ascii=False, default=str), encoding="utf-8"
     )
 
-    lines = [_banner("F120.5c - IMPELLER_TRIM DEPENDENCY DIFF (SQL FieldOptionDependency vs ConstraintTable4)")]
+    lines = [build_banner("F120.5c - IMPELLER_TRIM DEPENDENCY DIFF (SQL FieldOptionDependency vs ConstraintTable4)")]
     lines.append(
         f"Git commit  : {result['git_commit']}\r\nGit clean   : {result['git_working_tree_clean']}\r\n\r\n"
         f"SCOPE LIMITATION: {result['scope_limitation']}\r\n\r\n"
         f"Pairs compared : {result['pair_count']}\r\n"
         f"Counts         : {result['classification_counts']}\r\n\r\n"
     )
-    lines.append(_banner("NOT COVERED IN THIS STEP"))
+    lines.append(build_banner("NOT COVERED IN THIS STEP"))
     for field, reason in result["not_covered_target_fields"].items():
         lines.append(f"[{field}] {reason}\r\n\r\n")
 
-    for r in result["rows"]:
-        if r["classification"] == "UNCHANGED":
+    for record in result["rows"]:
+        if record["classification"] == "UNCHANGED":
             continue
         lines.append(
-            f"{r['classification']:<24} SIZE={r['size']!r:<15} TRIM={r['impeller_trim']!r:<15} "
-            f"rev0.3={r['rev03_allowed_text']!r}  sql_series={r['sql_series_with_active_dependency']}\r\n"
+            f"{record['classification']:<24} SIZE={record['size']!r:<15} TRIM={record['impeller_trim']!r:<15} "
+            f"rev0.3={record['rev03_allowed_text']!r}  sql_series={record['sql_series_with_active_dependency']}\r\n"
         )
 
     (evidence_dir / "FYBROC_IMPELLERTRIM_DEPENDENCY_DIFF.txt").write_text("".join(lines), encoding="utf-8")

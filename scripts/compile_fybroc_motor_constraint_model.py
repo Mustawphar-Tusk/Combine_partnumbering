@@ -1,4 +1,12 @@
-"""F120.4 - Fybroc Rev0.3 Motor Constraints + Combine Variables Compiler.
+"""Purpose: F120.4 - compile the Fybroc Motor Constraints (series-group blocks) and Combine Variables
+lookup tables from the Rev0.4 workbook into an evidence model.
+Source / inputs: workbooks/Fybroc/Fybroc Configuration Rev0.4.xlsx, opened read-only; git state of
+--repo-root for the commit stamp.
+Outputs / side effects: writes FYBROC_MOTOR_CONSTRAINT_MODEL.{json,txt} to docs/evidence/F120 (or
+--evidence-dir) and prints a JSON summary of block and table counts. No database access; the
+workbook is never written.
+Run: uv run python scripts/compile_fybroc_motor_constraint_model.py [--repo-root <path>] [--evidence-dir <path>]
+Exit code: 0 on completion; SystemExit with a message if the workbook or an expected structure is missing.
 
 Roadmap anchor
 --------------
@@ -30,16 +38,11 @@ Verified structure (not assumed):
 
 No workbook is opened in write mode. Nothing is written back.
 
-Inputs:
-  workbooks/Fybroc/Fybroc Configuration Rev0.4.xlsx  (read-only)
   (Rev0.4 SUPERSEDES Rev0.3 — 2026-08-26. Motor Constraints is byte-identical
    between revisions. Combine Variables kept the SAME MotorHpRpm mapping VALUES
    but RESHUFFLED its columns (Rev0.3 key=E,vals=F/G; Rev0.4 key=F,vals=D/E), so
    the Combine-Variables extraction below is HEADER-SEARCH based to be
    revision-robust. Verified: docs/evidence/REV04_CONSTRAINTS/.)
-
-Outputs:
-  docs/evidence/F120/FYBROC_MOTOR_CONSTRAINT_MODEL.{json,txt}
 """
 
 from __future__ import annotations
@@ -133,7 +136,7 @@ COMBINE_VALUE_DOMAIN_TABLES = [
 ]
 
 
-def git_info(repo_root: Path) -> tuple[str, bool]:
+def read_git_info(repo_root: Path) -> tuple[str, bool]:
     try:
         commit = subprocess.run(
             ["git", "rev-parse", "HEAD"], cwd=repo_root, capture_output=True,
@@ -148,35 +151,35 @@ def git_info(repo_root: Path) -> tuple[str, bool]:
         return "unknown", False
 
 
-def compile_motor_constraints(ws) -> list[dict[str, Any]]:
+def compile_motor_constraints(worksheet) -> list[dict[str, Any]]:
     blocks = []
     for group_start_col, series_label in MOTOR_GROUPS:
         for offset in MINI_TABLE_OFFSETS:
-            c1, c2, c3 = group_start_col + offset, group_start_col + offset + 1, group_start_col + offset + 2
-            h1 = ws.cell(row=MOTOR_HEADER_ROW, column=c1).value
-            h2 = ws.cell(row=MOTOR_HEADER_ROW, column=c2).value
-            h3 = ws.cell(row=MOTOR_HEADER_ROW, column=c3).value
-            if h1 is None:
+            dimension1_column, dimension2_column, allowed_column = group_start_col + offset, group_start_col + offset + 1, group_start_col + offset + 2
+            dimension1_header = worksheet.cell(row=MOTOR_HEADER_ROW, column=dimension1_column).value
+            dimension2_header = worksheet.cell(row=MOTOR_HEADER_ROW, column=dimension2_column).value
+            allowed_header = worksheet.cell(row=MOTOR_HEADER_ROW, column=allowed_column).value
+            if dimension1_header is None:
                 continue  # defensive: skip if a mini-table isn't where expected
             rows = []
             for row in range(MOTOR_DATA_START_ROW, MOTOR_MAX_SCAN_ROW + 1):
-                v1 = ws.cell(row=row, column=c1).value
-                if v1 is None:
+                dimension1_value = worksheet.cell(row=row, column=dimension1_column).value
+                if dimension1_value is None:
                     break  # dynamic extent: stop at first blank, not a fixed count
                 rows.append({
-                    str(h1): v1,
-                    str(h2): ws.cell(row=row, column=c2).value,
-                    str(h3): ws.cell(row=row, column=c3).value,
+                    str(dimension1_header): dimension1_value,
+                    str(dimension2_header): worksheet.cell(row=row, column=dimension2_column).value,
+                    str(allowed_header): worksheet.cell(row=row, column=allowed_column).value,
                 })
             blocks.append({
                 "series_scope": series_label,
-                "dimension1": h1, "dimension2": h2,
+                "dimension1": dimension1_header, "dimension2": dimension2_header,
                 "row_count": len(rows), "rows": rows,
             })
     return blocks
 
 
-def compile_combine_variables(ws) -> dict[str, Any]:
+def compile_combine_variables(worksheet) -> dict[str, Any]:
     """Compile the Combine Variables sheet into two model kinds.
 
     key_value_tables : row-aligned composite-key -> component-value mappings.
@@ -185,33 +188,33 @@ def compile_combine_variables(ws) -> dict[str, Any]:
     """
     # Resolve the CV_HEADER_ROW header text -> column index once, so key/value
     # columns can be found by NAME (revision-robust against column reshuffles).
-    header_to_col: dict[str, int] = {}
-    for c in range(1, 40):
-        h = ws.cell(row=CV_HEADER_ROW, column=c).value
-        if h is not None and str(h).strip():
-            header_to_col.setdefault(str(h).strip(), c)
+    column_by_header: dict[str, int] = {}
+    for column_number in range(1, 40):
+        header_value = worksheet.cell(row=CV_HEADER_ROW, column=column_number).value
+        if header_value is not None and str(header_value).strip():
+            column_by_header.setdefault(str(header_value).strip(), column_number)
 
     key_value_tables = []
     for spec in COMBINE_KEY_VALUE_TABLES:
-        key_col = header_to_col.get(spec["key_header"])
-        value_cols = [header_to_col.get(h) for h in spec["value_headers"]]
-        if key_col is None or any(vc is None for vc in value_cols):
+        key_col = column_by_header.get(spec["key_header"])
+        value_cols = [column_by_header.get(header_value) for header_value in spec["value_headers"]]
+        if key_col is None or any(value_column is None for value_column in value_cols):
             raise SystemExit(
                 f"Combine Variables: could not locate headers for "
                 f"{spec['name']} (key={spec['key_header']!r} -> {key_col}, "
                 f"values={spec['value_headers']} -> {value_cols}). "
-                f"Available headers: {sorted(header_to_col)}"
+                f"Available headers: {sorted(column_by_header)}"
             )
-        key_header = ws.cell(row=CV_HEADER_ROW, column=key_col).value
-        value_headers = [ws.cell(row=CV_HEADER_ROW, column=c).value for c in value_cols]
+        key_header = worksheet.cell(row=CV_HEADER_ROW, column=key_col).value
+        value_headers = [worksheet.cell(row=CV_HEADER_ROW, column=column_number).value for column_number in value_cols]
         rows = []
         for row in range(CV_DATA_START_ROW, CV_MAX_SCAN_ROW + 1):
-            key_val = ws.cell(row=row, column=key_col).value
-            if key_val is None:
+            key_value = worksheet.cell(row=row, column=key_col).value
+            if key_value is None:
                 break
-            entry = {"key": key_val}
-            for header, c in zip(value_headers, value_cols):
-                entry[str(header)] = ws.cell(row=row, column=c).value
+            entry = {"key": key_value}
+            for header, column_number in zip(value_headers, value_cols):
+                entry[str(header)] = worksheet.cell(row=row, column=column_number).value
             rows.append(entry)
         key_value_tables.append({
             "table": spec["name"], "key_field": key_header,
@@ -230,17 +233,17 @@ def compile_combine_variables(ws) -> dict[str, Any]:
     value_domain_tables = []
     for spec in COMBINE_VALUE_DOMAIN_TABLES:
         domains = []
-        for c in spec["domain_cols"]:
-            header = ws.cell(row=CV_HEADER_ROW, column=c).value
+        for column_number in spec["domain_cols"]:
+            header = worksheet.cell(row=CV_HEADER_ROW, column=column_number).value
             if header is None:
                 continue
             header = DOMAIN_HEADER_CANONICAL.get(str(header).strip(), header)
             values = []
             for row in range(CV_DATA_START_ROW, CV_MAX_SCAN_ROW + 1):
-                v = ws.cell(row=row, column=c).value
-                if v is None:
+                domain_value = worksheet.cell(row=row, column=column_number).value
+                if domain_value is None:
                     break  # each attribute domain ends at its first blank
-                values.append(v)
+                values.append(domain_value)
             domains.append({
                 "attribute": str(header),
                 "value_count": len(values),
@@ -259,11 +262,11 @@ def compile_combine_variables(ws) -> dict[str, Any]:
 
 
 def build_model(repo_root: Path) -> dict[str, Any]:
-    commit, clean = git_info(repo_root)
-    wb = openpyxl.load_workbook(str(repo_root / WORKBOOK_REL), read_only=True, data_only=True)
-    motor_blocks = compile_motor_constraints(wb["Motor Constraints"])
-    combine = compile_combine_variables(wb["Combine Variables"])
-    wb.close()
+    commit, clean = read_git_info(repo_root)
+    workbook = openpyxl.load_workbook(str(repo_root / WORKBOOK_REL), read_only=True, data_only=True)
+    motor_blocks = compile_motor_constraints(workbook["Motor Constraints"])
+    combine = compile_combine_variables(workbook["Combine Variables"])
+    workbook.close()
 
     return {
         "step": STEP, "roadmap_version": ROADMAP_VERSION, "milestone": MILESTONE,
@@ -278,7 +281,7 @@ def build_model(repo_root: Path) -> dict[str, Any]:
     }
 
 
-def _banner(title: str) -> str:
+def build_banner(title: str) -> str:
     line = "=" * 140
     return f"{line}\r\n{title}\r\n{line}\r\n\r\n"
 
@@ -289,38 +292,38 @@ def write_outputs(evidence_dir: Path, result: dict[str, Any]) -> None:
         json.dumps(payload, indent=2, ensure_ascii=False, default=str), encoding="utf-8"
     )
 
-    lines = [_banner("F120.4 - FYBROC MOTOR CONSTRAINT + COMBINE VARIABLES MODEL")]
+    lines = [build_banner("F120.4 - FYBROC MOTOR CONSTRAINT + COMBINE VARIABLES MODEL")]
     lines.append(
         f"Git commit  : {result['git_commit']}\r\nGit clean   : {result['git_working_tree_clean']}\r\n\r\n"
         f"Motor constraint blocks : {result['motor_constraint_block_count']}\r\n"
         f"Combine variable tables : {result['combine_variable_table_count']}\r\n\r\n"
     )
 
-    lines.append(_banner("MOTOR CONSTRAINTS"))
-    for b in result["motor_constraint_blocks"]:
-        lines.append(f"[{b['series_scope']}] {b['dimension1']} x {b['dimension2']} ({b['row_count']} rows)\r\n")
-        for r in b["rows"][:8]:
-            lines.append(f"    {r}\r\n")
-        if b["row_count"] > 8:
-            lines.append(f"    ... ({b['row_count'] - 8} more rows, see JSON)\r\n")
+    lines.append(build_banner("MOTOR CONSTRAINTS"))
+    for block in result["motor_constraint_blocks"]:
+        lines.append(f"[{block['series_scope']}] {block['dimension1']} x {block['dimension2']} ({block['row_count']} rows)\r\n")
+        for row_entry in block["rows"][:8]:
+            lines.append(f"    {row_entry}\r\n")
+        if block["row_count"] > 8:
+            lines.append(f"    ... ({block['row_count'] - 8} more rows, see JSON)\r\n")
         lines.append("\r\n")
 
-    lines.append(_banner("COMBINE VARIABLES - key->value lookups (composite key decomposition)"))
-    for t in result["combine_variable_tables"]:
-        lines.append(f"[{t['table']}] {t['key_field']} -> {t['value_fields']} ({t['row_count']} rows)\r\n")
-        for r in t["rows"][:8]:
-            lines.append(f"    {r}\r\n")
-        if t["row_count"] > 8:
-            lines.append(f"    ... ({t['row_count'] - 8} more rows, see JSON)\r\n")
+    lines.append(build_banner("COMBINE VARIABLES - key->value lookups (composite key decomposition)"))
+    for table in result["combine_variable_tables"]:
+        lines.append(f"[{table['table']}] {table['key_field']} -> {table['value_fields']} ({table['row_count']} rows)\r\n")
+        for row_entry in table["rows"][:8]:
+            lines.append(f"    {row_entry}\r\n")
+        if table["row_count"] > 8:
+            lines.append(f"    ... ({table['row_count'] - 8} more rows, see JSON)\r\n")
         lines.append("\r\n")
 
-    lines.append(_banner("COMBINE VARIABLES - value domains (independent per-attribute value lists)"))
-    for t in result.get("combine_value_domain_tables", []):
-        lines.append(f"[{t['table']}] {t['attribute_count']} attribute domains\r\n")
-        for dom in t["domains"]:
-            preview = ", ".join(str(v) for v in dom["values"][:10])
-            more = "" if dom["value_count"] <= 10 else f" ... (+{dom['value_count'] - 10} more)"
-            lines.append(f"    {dom['attribute']} ({dom['value_count']}): {preview}{more}\r\n")
+    lines.append(build_banner("COMBINE VARIABLES - value domains (independent per-attribute value lists)"))
+    for table in result.get("combine_value_domain_tables", []):
+        lines.append(f"[{table['table']}] {table['attribute_count']} attribute domains\r\n")
+        for domain in table["domains"]:
+            preview = ", ".join(str(domain_value) for domain_value in domain["values"][:10])
+            more = "" if domain["value_count"] <= 10 else f" ... (+{domain['value_count'] - 10} more)"
+            lines.append(f"    {domain['attribute']} ({domain['value_count']}): {preview}{more}\r\n")
         lines.append("\r\n")
 
     (evidence_dir / "FYBROC_MOTOR_CONSTRAINT_MODEL.txt").write_text("".join(lines), encoding="utf-8")
@@ -345,7 +348,7 @@ def main() -> int:
         "motor_constraint_block_count": result["motor_constraint_block_count"],
         "combine_variable_table_count": result["combine_variable_table_count"],
         "combine_value_domain_table_count": result.get("combine_value_domain_table_count", 0),
-        "total_motor_constraint_rows": sum(b["row_count"] for b in result["motor_constraint_blocks"]),
+        "total_motor_constraint_rows": sum(block["row_count"] for block in result["motor_constraint_blocks"]),
     }, indent=2))
     return 0
 

@@ -1,3 +1,16 @@
+"""Purpose: Verify that the Fybroc Excel API client workbook (M020.4) contains the required parts.
+Source / inputs: the macro-enabled workbook given by --workbook (default
+output/M020/Price Estimator-Fybroc_API.xlsm), opened read-only through Excel
+COM automation (needs Windows, Excel and pywin32; the VBA check also needs
+"Trust access to the VBA project object model"). Checks the worksheets
+API Configurator, _API_Config and Price Check, the API_* workbook names, the
+Price Check!F5 API override formula, and the FybrocApiClient VBA procedures.
+Outputs / side effects: read-only (the workbook is closed without saving and
+Excel is quit). Prints the problems found, or a VERIFIED summary.
+Run: uv run python scripts/verify_fybroc_excel_api_client.py [--workbook <path>]
+Exit code: 0 iff every required part is present, otherwise 1 (a missing
+workbook raises FileNotFoundError).
+"""
 from __future__ import annotations
 
 import argparse

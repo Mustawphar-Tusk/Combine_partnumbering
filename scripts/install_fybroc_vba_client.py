@@ -1,3 +1,24 @@
+"""Install the closed Fybroc VBA API client into the M020 workbook copy.
+
+Purpose: import the FybrocApiClient VBA module into the non-destructive M020
+Excel workbook copy and build its "API Configurator" sheet (labels, input cells
+and Start / Advance / Finalize / Clear buttons), so the workbook can submit only
+signed state and option tokens to the API.
+
+Source / inputs: `--workbook` (default output/M020/Price Estimator-Fybroc_API.xlsm),
+`--module` (default vba/FybrocApiClient.bas). Requires Windows Excel, pywin32,
+and Excel's "Trust access to the VBA project object model" setting.
+
+Outputs / side effects: unless `--no-backup` is given, first copies the workbook to
+`<stem>_before_vba_<YYYYmmdd_HHMMSS><suffix>`. Then drives Excel via COM to
+replace the module, rebuild the "API Configurator" sheet, hide the "_API_Config"
+state sheet (VeryHidden) and save the workbook in place. No database access.
+
+Run: uv run python scripts/install_fybroc_vba_client.py [--workbook PATH] [--module PATH] [--no-backup]
+
+Exit code: 0 on success; raises FileNotFoundError / RuntimeError (non-zero) if an
+input is missing or Excel blocks programmatic VBA access.
+"""
 from __future__ import annotations
 
 import argparse
@@ -10,11 +31,11 @@ from typing import Any
 try:
     import pythoncom
     import win32com.client
-except ImportError as exc:
+except ImportError as error:
     raise RuntimeError(
         "pywin32 is required. Install it with: "
         "python -m pip install pywin32"
-    ) from exc
+    ) from error
 
 
 DEFAULT_WORKBOOK = Path(
@@ -71,11 +92,11 @@ def get_or_create_sheet(workbook: Any, name: str) -> Any:
         return worksheet
 
 
-def remove_existing_module(vbproject: Any, module_name: str) -> None:
-    for index in range(vbproject.VBComponents.Count, 0, -1):
-        component = vbproject.VBComponents.Item(index)
+def remove_existing_module(vba_project: Any, module_name: str) -> None:
+    for index in range(vba_project.VBComponents.Count, 0, -1):
+        component = vba_project.VBComponents.Item(index)
         if component.Name.lower() == module_name.lower():
-            vbproject.VBComponents.Remove(component)
+            vba_project.VBComponents.Remove(component)
 
 
 def add_button(
@@ -234,18 +255,18 @@ def main() -> int:
         state_sheet.Visible = -1
 
         try:
-            vbproject = workbook.VBProject
-            _ = vbproject.VBComponents.Count
-        except Exception as exc:
+            vba_project = workbook.VBProject
+            _ = vba_project.VBComponents.Count
+        except Exception as error:
             raise RuntimeError(
                 "Excel blocked programmatic VBA access. In Excel, open "
                 "File > Options > Trust Center > Trust Center Settings > "
                 "Macro Settings, enable 'Trust access to the VBA project "
                 "object model', close Excel, and rerun the installer."
-            ) from exc
+            ) from error
 
-        remove_existing_module(vbproject, MODULE_NAME)
-        imported_component = vbproject.VBComponents.Import(str(module_path))
+        remove_existing_module(vba_project, MODULE_NAME)
+        imported_component = vba_project.VBComponents.Import(str(module_path))
 
         if imported_component.Name.lower() != MODULE_NAME.lower():
             imported_component.Name = MODULE_NAME

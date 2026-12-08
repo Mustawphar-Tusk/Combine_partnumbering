@@ -1,28 +1,41 @@
 """Dean seal OPTION-COMPLETENESS audit: no selectable seal option is lost by accident.
 
-For every Dean model (series x size) in Pump Constraints and every seal field, each
-option Pump Constraints offers is traced to what the configurator actually offers
-on a fresh configuration, and every omission is classified:
+Purpose:
+  For every Dean model (series x size) in Pump Constraints and every seal field, each
+  option Pump Constraints offers is traced to what the configurator actually offers
+  on a fresh configuration, and every omission is classified:
 
-  OFFERED            selectable on a fresh configuration
-  NOT_ON_MASTER      value has no SealNumbering 'Master' equivalent (e.g. 'Custom',
-                     'Tandem Component'); excluded by the owner rule (Master is the
-                     vocabulary authority)
-  NO_SHEET           series has Seal Reference 'X' / no sheet: not narrowed, so this
-                     cannot occur for a loaded value (checked)
-  NARROWED_BY_STD    on the series' sheet, but not with the seeded Seal Configuration /
-                     Seal Type STD (legitimate; selectable after changing them)
-  NOT_ON_SHEET       Master value that never appears on the series' sheet (the sheet
-                     has no permutation for it)
-  SPELLING_MISMATCH  NOT_ON_SHEET, but the sheet carries a value that looks like the
-                     same option spelled differently  -> FAIL (vocabulary bug)
-  LOADER_LOSS        mapped to Master but missing from cfg.SeriesFieldOption -> FAIL
+    OFFERED            selectable on a fresh configuration
+    NOT_ON_MASTER      value has no SealNumbering 'Master' equivalent (e.g. 'Custom',
+                       'Tandem Component'); excluded by the owner rule (Master is the
+                       vocabulary authority)
+    NO_SHEET           series has Seal Reference 'X' / no sheet: not narrowed, so this
+                       cannot occur for a loaded value (checked)
+    NARROWED_BY_STD    on the series' sheet, but not with the seeded Seal Configuration /
+                       Seal Type STD (legitimate; selectable after changing them)
+    NOT_ON_SHEET       Master value that never appears on the series' sheet (the sheet
+                       has no permutation for it)
+    SPELLING_MISMATCH  NOT_ON_SHEET, but the sheet carries a value that looks like the
+                       same option spelled differently  -> FAIL (vocabulary bug)
+    LOADER_LOSS        mapped to Master but missing from cfg.SeriesFieldOption -> FAIL
 
-Also: Master values never offered by any model, and an API spot check that the
-live resolve-state option lists equal this audit's computed lists.
+  Also: Master values never offered by any model, and an API spot check that the
+  live resolve-state option lists equal this audit's computed lists.
 
-Exit non-zero on any FAIL. Run (API on 127.0.0.1:8080 for the spot check):
+Source / inputs:
+  - Workbook data via load_dean_seal_master.read_master() / read_pc_models()
+    (SealNumbering 'Master' vocabulary and the Pump Constraints models).
+  - DB (PumpConfiguratorDB): cfg.PumpFamily, cfg.DeanSealReference,
+    cfg.SeriesFieldOption, and the seal sheet tables read through src.api.dean_seal.
+  - Live API (unless --no-api): POST /api/v2/families/DEAN/configurations/resolve-state.
+
+Outputs / side effects:
+  Read-only. Prints the report to the console; no files or tables are written.
+
+Run (API on 127.0.0.1:8080 for the spot check):
   $env:PYTHONPATH="."; uv run python scripts/audit_dean_seal_options.py [--no-api]
+
+Exit code: 0 iff every check passes; 1 on any FAIL.
 """
 from __future__ import annotations
 
@@ -36,164 +49,166 @@ import pyodbc
 
 sys.path.insert(0, ".")
 sys.path.insert(0, "scripts")
-import load_dean_seal_master as M  # noqa: E402
-from src.api import dean_seal as S  # noqa: E402
+import load_dean_seal_master as dean_seal_master  # noqa: E402
+from src.api import dean_seal as dean_seal_module  # noqa: E402
 
-CS = ('DRIVER={ODBC Driver 18 for SQL Server};SERVER=localhost;DATABASE=PumpConfiguratorDB;'
+CONNECTION_STRING = ('DRIVER={ODBC Driver 18 for SQL Server};SERVER=localhost;DATABASE=PumpConfiguratorDB;'
       'Trusted_Connection=yes;Encrypt=yes;TrustServerCertificate=yes;')
-BASE = "http://127.0.0.1:8080/api/v2/families/DEAN"
-FIELDS = S.CASCADE_FIELDS + ("SEAL_OPTION", "SEAL_MANUFACTURER")
-_STOP = {"jc", "fas", "type", "seal", "psi"}
+API_BASE_URL = "http://127.0.0.1:8080/api/v2/families/DEAN"
+FIELDS = dean_seal_module.CASCADE_FIELDS + ("SEAL_OPTION", "SEAL_MANUFACTURER")
+# Words ignored when deciding whether two option spellings are "the same option".
+_STOP_WORDS = {"jc", "fas", "type", "seal", "psi"}
 
 
-def _tokens(v):
-    return {t for t in re.split(r"[^a-z0-9]+", S._n(v)) if t and t not in _STOP}
+def _tokenize_text(value):
+    return {token for token in re.split(r"[^a-z0-9]+", dean_seal_module._n(value)) if token and token not in _STOP_WORDS}
 
 
-def looks_same(a, b):
-    ta, tb = _tokens(a), _tokens(b)
-    return bool(ta) and bool(tb) and (ta == tb or ta <= tb or tb <= ta)
+def looks_like_same_option(first_value, second_value):
+    first_tokens, second_tokens = _tokenize_text(first_value), _tokenize_text(second_value)
+    return bool(first_tokens) and bool(second_tokens) and (
+        first_tokens == second_tokens or first_tokens <= second_tokens or second_tokens <= first_tokens)
 
 
 def post(path, payload):
-    req = urllib.request.Request(BASE + path, data=json.dumps(payload).encode(),
+    request = urllib.request.Request(API_BASE_URL + path, data=json.dumps(payload).encode(),
                                  headers={"Content-Type": "application/json"}, method="POST")
-    with urllib.request.urlopen(req, timeout=180) as r:
-        return json.loads(r.read().decode())
+    with urllib.request.urlopen(request, timeout=180) as response:
+        return json.loads(response.read().decode())
 
 
 def main():
     use_api = "--no-api" not in sys.argv
-    c = pyodbc.connect(CS).cursor()
-    dean = c.execute("SELECT PumpFamilyId FROM cfg.PumpFamily WHERE FamilyCode='DEAN'").fetchone()[0]
-    domains = M.read_master()
-    canon = {f: {S._n(v): v for v in vals} for f, vals in domains.items()}
-    ref_of = dict(c.execute("SELECT SeriesCode, SealRefKey FROM cfg.DeanSealReference").fetchall())
-    sfo = defaultdict(list)
-    std = defaultdict(dict)
-    for ser, size, fc, v, isstd in c.execute(
+    cursor = pyodbc.connect(CONNECTION_STRING).cursor()
+    dean_family_id = cursor.execute("SELECT PumpFamilyId FROM cfg.PumpFamily WHERE FamilyCode='DEAN'").fetchone()[0]
+    domains = dean_seal_master.read_master()
+    canonical_by_field = {field: {dean_seal_module._n(value): value for value in field_values} for field, field_values in domains.items()}
+    sheet_ref_by_series = dict(cursor.execute("SELECT SeriesCode, SealRefKey FROM cfg.DeanSealReference").fetchall())
+    options_by_series_size_field = defaultdict(list)
+    standard_values_by_model = defaultdict(dict)
+    for series, size, field_code, value, is_standard in cursor.execute(
             "SELECT SeriesCode, SizeCode, FieldCode, OptionValue, IsStandard FROM cfg.SeriesFieldOption "
             "WHERE PumpFamilyId=? AND FieldCode IN (%s) ORDER BY SeriesFieldOptionId" % ",".join("?" * len(FIELDS)),
-            dean, *FIELDS):
-        sfo[(ser, size, fc)].append(v)
-        if isstd:
-            std[(ser, size)][fc] = v
-    sheet_vals = {}
-    for ref in S.SHEET_TABLE:
-        fields, rows, _ = S._sheet_rows(c, ref)
-        sheet_vals[ref] = {f: {r[i] for r in rows} for i, f in enumerate(fields)}
+            dean_family_id, *FIELDS):
+        options_by_series_size_field[(series, size, field_code)].append(value)
+        if is_standard:
+            standard_values_by_model[(series, size)][field_code] = value
+    sheet_values_by_ref = {}
+    for sheet_ref in dean_seal_module.SHEET_TABLE:
+        fields, rows, _ = dean_seal_module._sheet_rows(cursor, sheet_ref)
+        sheet_values_by_ref[sheet_ref] = {field: {row[i] for row in rows} for i, field in enumerate(fields)}
 
-    models = M.read_pc_models()
-    status = Counter()
-    by_series = defaultdict(Counter)
-    detail = defaultdict(set)          # (category, field, value) -> series
-    computed = {}                      # (ser,size) -> {field: [options]}
-    for m in models:
-        ser, size = m["series"], m["size"]
-        ref = ref_of.get(ser)
-        seed = {f: v for f, v in std[(ser, size)].items() if f in S.CASCADE_FIELDS}
-        S.prune_seed(c, ser, seed) if ref and ref != "X" else None
-        allow = {f: list(sfo.get((ser, size, f), [])) for f in FIELDS}
-        S.filter_options(c, ser, seed, allow, std=std[(ser, size)])
-        computed[(ser, size)] = allow
-        for f in FIELDS:
-            for v, _mk in (m["cells"].get(f) or {}).items():
-                if f in canon:
-                    mv = M.to_master(f, v, canon)
-                    if mv is None:
-                        cat = "NOT_ON_MASTER"
-                    elif mv not in sfo.get((ser, size, f), []):
-                        cat = "LOADER_LOSS"
-                    elif mv in allow[f]:
-                        cat = "OFFERED"
-                    elif not ref or ref == "X":
-                        cat = "NO_SHEET"
+    models = dean_seal_master.read_pc_models()
+    status_counts = Counter()
+    status_by_series = defaultdict(Counter)
+    detail_series_by_key = defaultdict(set)          # (category, field, value) -> series
+    computed_options_by_model = {}                   # (series, size) -> {field: [options]}
+    for model in models:
+        series, size = model["series"], model["size"]
+        sheet_ref = sheet_ref_by_series.get(series)
+        seed = {field: value for field, value in standard_values_by_model[(series, size)].items() if field in dean_seal_module.CASCADE_FIELDS}
+        dean_seal_module.prune_seed(cursor, series, seed) if sheet_ref and sheet_ref != "X" else None
+        allowed_options = {field: list(options_by_series_size_field.get((series, size, field), [])) for field in FIELDS}
+        dean_seal_module.filter_options(cursor, series, seed, allowed_options, std=standard_values_by_model[(series, size)])
+        computed_options_by_model[(series, size)] = allowed_options
+        for field in FIELDS:
+            for value, _marker in (model["cells"].get(field) or {}).items():
+                if field in canonical_by_field:
+                    master_value = dean_seal_master.to_master(field, value, canonical_by_field)
+                    if master_value is None:
+                        outcome = "NOT_ON_MASTER"
+                    elif master_value not in options_by_series_size_field.get((series, size, field), []):
+                        outcome = "LOADER_LOSS"
+                    elif master_value in allowed_options[field]:
+                        outcome = "OFFERED"
+                    elif not sheet_ref or sheet_ref == "X":
+                        outcome = "NO_SHEET"
                     else:
-                        on_sheet = S.canon_value(f, mv) in sheet_vals[ref].get(f, set())
-                        if on_sheet:
-                            cat = "NARROWED_BY_STD"
+                        is_on_sheet = dean_seal_module.canon_value(field, master_value) in sheet_values_by_ref[sheet_ref].get(field, set())
+                        if is_on_sheet:
+                            outcome = "NARROWED_BY_STD"
                         else:
-                            near = [w for w in sheet_vals[ref].get(f, set())
-                                    if w not in {S._n(x) for x in domains[f]} and looks_same(w, mv)]
-                            cat = "SPELLING_MISMATCH" if near else "NOT_ON_SHEET"
-                            if near:
-                                detail[("NEAR", f, mv)].update(near)
+                            near_values = [sheet_value for sheet_value in sheet_values_by_ref[sheet_ref].get(field, set())
+                                    if sheet_value not in {dean_seal_module._n(candidate) for candidate in domains[field]} and looks_like_same_option(sheet_value, master_value)]
+                            outcome = "SPELLING_MISMATCH" if near_values else "NOT_ON_SHEET"
+                            if near_values:
+                                detail_series_by_key[("NEAR", field, master_value)].update(near_values)
                 else:   # SEAL_OPTION: not on Master, loaded from Pump Constraints as-is
-                    cat = "OFFERED" if S._n(v) in {S._n(x) for x in allow[f]} else "LOADER_LOSS"
-                status[cat] += 1
-                by_series[ser][cat] += 1
-                if cat != "OFFERED":
-                    detail[(cat, f, mv if f in canon and cat != "NOT_ON_MASTER" else v)].add(ser)
+                    outcome = "OFFERED" if dean_seal_module._n(value) in {dean_seal_module._n(candidate) for candidate in allowed_options[field]} else "LOADER_LOSS"
+                status_counts[outcome] += 1
+                status_by_series[series][outcome] += 1
+                if outcome != "OFFERED":
+                    detail_series_by_key[(outcome, field, master_value if field in canonical_by_field and outcome != "NOT_ON_MASTER" else value)].add(series)
 
     # Master values no model offers at all
-    offered_any = defaultdict(set)
-    for (ser, size, f), vals in sfo.items():
-        offered_any[f].update(vals)
-    never = {f: [v for v in vals if v not in offered_any[f]] for f, vals in domains.items()}
+    offered_values_by_field = defaultdict(set)
+    for (series, size, field), field_values in options_by_series_size_field.items():
+        offered_values_by_field[field].update(field_values)
+    never_offered_by_field = {field: [value for value in field_values if value not in offered_values_by_field[field]] for field, field_values in domains.items()}
 
     print("=" * 96)
     print(f"DEAN SEAL OPTION-COMPLETENESS AUDIT - {len(models)} models, {len(FIELDS)} seal fields")
     print("=" * 96)
-    print("Pump Constraints offered values by outcome:", dict(status))
+    print("Pump Constraints offered values by outcome:", dict(status_counts))
     print("\nPer series (non-OFFERED outcomes):")
-    for ser in sorted(by_series):
-        cc = {k: v for k, v in by_series[ser].items() if k != "OFFERED"}
-        print(f"  {ser:18} {ref_of.get(ser, '-'):14} offered={by_series[ser]['OFFERED']:4} {cc}")
+    for series in sorted(status_by_series):
+        non_offered_counts = {entry_key: value for entry_key, value in status_by_series[series].items() if entry_key != "OFFERED"}
+        print(f"  {series:18} {sheet_ref_by_series.get(series, '-'):14} offered={status_by_series[series]['OFFERED']:4} {non_offered_counts}")
     print("\nOmitted values (category, field, value -> series):")
-    for (cat, f, v), sers in sorted(detail.items()):
-        if cat == "NEAR":
+    for (outcome, field, value), series_set in sorted(detail_series_by_key.items()):
+        if outcome == "NEAR":
             continue
         extra = ""
-        if cat == "SPELLING_MISMATCH":
-            extra = f"  sheet spelling: {sorted(detail[('NEAR', f, v)])}"
-        print(f"  {cat:17} {f:34} {v!r:48} {len(sers):2} series{extra}")
+        if outcome == "SPELLING_MISMATCH":
+            extra = f"  sheet spelling: {sorted(detail_series_by_key[('NEAR', field, value)])}"
+        print(f"  {outcome:17} {field:34} {value!r:48} {len(series_set):2} series{extra}")
     print("\nMaster values no Dean model offers:")
-    for f, vs in never.items():
-        if vs:
-            print(f"  {f}: {vs}")
+    for field, unoffered_values in never_offered_by_field.items():
+        if unoffered_values:
+            print(f"  {field}: {unoffered_values}")
 
     print("\nSheet values with no Master spelling (their permutations cannot be selected):")
-    for ref in S.SHEET_TABLE:
-        fields, rows, _ = S._sheet_rows(c, ref)
-        for i, f in enumerate(fields):
-            if f not in canon:
+    for sheet_ref in dean_seal_module.SHEET_TABLE:
+        fields, rows, _ = dean_seal_module._sheet_rows(cursor, sheet_ref)
+        for i, field in enumerate(fields):
+            if field not in canonical_by_field:
                 continue
-            extra = Counter(r[i] for r in rows if r[i] not in canon[f])
-            for v, n in sorted(extra.items()):
-                print(f"  {ref:14} {f:34} {v!r:34} {n:6} permutations")
+            extra = Counter(row[i] for row in rows if row[i] not in canonical_by_field[field])
+            for value, count in sorted(extra.items()):
+                print(f"  {sheet_ref:14} {field:34} {value!r:34} {count:6} permutations")
 
     failed = 0
-    for cat in ("SPELLING_MISMATCH", "LOADER_LOSS"):
-        n = status[cat]
-        print(f"\n[{'PASS' if n == 0 else 'FAIL'}] no {cat} ({n})")
-        failed += n > 0
-    nos = status["NO_SHEET"]
-    print(f"[{'PASS' if nos == 0 else 'FAIL'}] series without a sheet are never narrowed ({nos})")
-    failed += nos > 0
+    for outcome in ("SPELLING_MISMATCH", "LOADER_LOSS"):
+        count = status_counts[outcome]
+        print(f"\n[{'PASS' if count == 0 else 'FAIL'}] no {outcome} ({count})")
+        failed += count > 0
+    no_sheet_count = status_counts["NO_SHEET"]
+    print(f"[{'PASS' if no_sheet_count == 0 else 'FAIL'}] series without a sheet are never narrowed ({no_sheet_count})")
+    failed += no_sheet_count > 0
 
     if use_api:
-        bad = []
-        sample = ["DL200", "CNV206", "PH2140", "R4240", "RA2096", "RTA3146", "RWA4166", "RS", "M300 (FRAME III)"]
-        for ser in sample:
-            st = post("/configurations/resolve-state", {"series": ser, "selections": {}})
-            sel = st.get("selections") or {}
-            sz = str(sel.get("ALT_SIZE") or sel.get("SIZE") or "").lower()
-            key = next((k for k in computed if k[0] == ser and str(k[1]).lower() == sz), None)
+        mismatches = []
+        sample_series = ["DL200", "CNV206", "PH2140", "R4240", "RA2096", "RTA3146", "RWA4166", "RS", "M300 (FRAME III)"]
+        for series in sample_series:
+            state = post("/configurations/resolve-state", {"series": series, "selections": {}})
+            selections = state.get("selections") or {}
+            size_text = str(selections.get("ALT_SIZE") or selections.get("SIZE") or "").lower()
+            key = next((entry_key for entry_key in computed_options_by_model if entry_key[0] == series and str(entry_key[1]).lower() == size_text), None)
             if key is None:
-                bad.append((ser, "size not found"))
+                mismatches.append((series, "size not found"))
                 continue
-            api = st.get("allowable_options") or {}
-            for f in FIELDS:
-                if f in api and sorted(api[f]) != sorted(computed[key][f]):
-                    bad.append((ser, f, sorted(set(api[f]) ^ set(computed[key][f]))[:3]))
-        ok = not bad
-        print(f"[{'PASS' if ok else 'FAIL'}] API resolve-state seal option lists == audit lists ({len(sample)} series)"
-              + ("" if ok else f" {bad[:4]}"))
-        failed += not ok
-        st = post("/configurations/resolve-state", {"series": "DL200", "selections": {}})
-        has = "JC Type 8BITH/8-1T" in (st.get("allowable_options") or {}).get("SEAL_TYPE", [])
-        print(f"[{'PASS' if has else 'FAIL'}] DL200 offers 'JC Type 8BITH/8-1T' (owner report)")
-        failed += not has
+            api_options = state.get("allowable_options") or {}
+            for field in FIELDS:
+                if field in api_options and sorted(api_options[field]) != sorted(computed_options_by_model[key][field]):
+                    mismatches.append((series, field, sorted(set(api_options[field]) ^ set(computed_options_by_model[key][field]))[:3]))
+        is_ok = not mismatches
+        print(f"[{'PASS' if is_ok else 'FAIL'}] API resolve-state seal option lists == audit lists ({len(sample_series)} series)"
+              + ("" if is_ok else f" {mismatches[:4]}"))
+        failed += not is_ok
+        state = post("/configurations/resolve-state", {"series": "DL200", "selections": {}})
+        offers_8bith = "JC Type 8BITH/8-1T" in (state.get("allowable_options") or {}).get("SEAL_TYPE", [])
+        print(f"[{'PASS' if offers_8bith else 'FAIL'}] DL200 offers 'JC Type 8BITH/8-1T' (owner report)")
+        failed += not offers_8bith
 
     print(f"\nRESULT: {'FAIL' if failed else 'PASS'} ({failed} failing checks)")
     return 1 if failed else 0

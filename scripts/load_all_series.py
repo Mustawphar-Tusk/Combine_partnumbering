@@ -1,8 +1,25 @@
-"""Load ALL Fybroc series into SeriesFieldOption (including vertical series).
+"""Load ALL Fybroc series (including vertical series) into cfg.SeriesFieldOption.
 
-Series codes are normalized to canonical TEXT via norm_series() because the
-V6 Attributes table stores some series as text and 2530/3000/5500 as integers
-(see docs/design/DATA_TYPE_NORMALIZATION.md). No other field types are altered here.
+Purpose: reloads the FYBROC option grid from the Selections sheet of the authoritative
+Rev0.4 configuration workbook, enforcing the V6 rule that DIN/JIS flanges exist only
+for series 1500, 1530, 1600 and 1630. Series codes are normalized to canonical TEXT
+via norm_series() because the V6 Attributes table stores some series as text and
+2530/3000/5500 as integers (see docs/design/DATA_TYPE_NORMALIZATION.md). No other
+field types are altered here.
+
+Source / inputs: workbooks/Fybroc/Fybroc Configuration Rev0.4.xlsx, sheet
+"Selections": series codes in row 1 (columns 4-13), question in column 2, answer in
+column 3, X/STD markers in the series columns, rows 2-678. Reads nothing from the DB.
+
+Outputs / side effects: WRITES to PumpConfiguratorDB. Deletes the FYBROC rows of
+cfg.SeriesFieldOption for MetadataPublicationId=2 and PumpFamilyId=2 (Dean rows are
+left alone) and re-inserts them in batches of 500, committing after each phase.
+Prints the series list, row counts, per-series counts and STD default count.
+
+Run:
+  uv run python scripts/load_all_series.py
+
+Exit code: 0 on completion (loader, no pass/fail checks); an exception gives non-zero.
 """
 import sys
 from pathlib import Path
@@ -16,7 +33,7 @@ if str(_ROOT) not in sys.path:
 
 from src.compiler.workbook_types import norm_series
 
-conn_str = (
+CONNECTION_STRING = (
     "DRIVER={ODBC Driver 18 for SQL Server};"
     "SERVER=localhost;"
     "DATABASE=PumpConfiguratorDB;"
@@ -31,19 +48,19 @@ def main():
     # revisions (verified: docs/evidence/REV04_CONSTRAINTS/), so this reload is a
     # no-op on the loaded option set - the change is provenance (Rev0.4 authority).
     WORKBOOK = "Fybroc Configuration Rev0.4.xlsx"
-    wb = openpyxl.load_workbook(
+    workbook = openpyxl.load_workbook(
         f"workbooks/Fybroc/{WORKBOOK}",
         read_only=True, data_only=True,
     )
-    ws = wb["Selections"]
+    worksheet = workbook["Selections"]
 
     # Read series from header (row 1, cols 4-13). Normalize to canonical text
     # so a numeric-stored series (e.g. 5500) becomes "5500", not "5500.0".
     series_codes = []
-    for c in range(4, 14):
-        s = norm_series(ws.cell(row=1, column=c).value)
-        if s:
-            series_codes.append(s)
+    for column_number in range(4, 14):
+        normalized_series = norm_series(worksheet.cell(row=1, column=column_number).value)
+        if normalized_series:
+            series_codes.append(normalized_series)
     print(f"Series in Selections: {series_codes}")
 
     # V6-AUTHORITATIVE flange rule (Nomenclature_V6.xlsm Attributes Series+Flange
@@ -57,9 +74,9 @@ def main():
     # Read all rows
     rows = []
     flange_rows_dropped = 0
-    for r in range(2, 679):
-        question = ws.cell(row=r, column=2).value
-        answer = ws.cell(row=r, column=3).value
+    for row_number in range(2, 679):
+        question = worksheet.cell(row=row_number, column=2).value
+        answer = worksheet.cell(row=row_number, column=3).value
         if not question or not answer:
             continue
         question = str(question).strip()
@@ -67,7 +84,7 @@ def main():
         field_code = question.upper().replace(" ", "_").replace("-", "_")
 
         for i, series in enumerate(series_codes):
-            marker = ws.cell(row=r, column=4 + i).value
+            marker = worksheet.cell(row=row_number, column=4 + i).value
             marker = str(marker).strip() if marker is not None else ""
             marker_upper = marker.upper()
             # Rev0.3 Selections three-state semantics:
@@ -86,7 +103,7 @@ def main():
                 is_standard = 1 if marker_upper == "STD" else 0
                 rows.append((field_code, answer.lower(), series, marker_upper, is_standard))
 
-    wb.close()
+    workbook.close()
     std_count = sum(1 for row in rows if row[4] == 1)
     print(f"Total rows: {len(rows)} (standard defaults: {std_count})")
     print(
@@ -95,10 +112,10 @@ def main():
     )
 
     # Load into SQL
-    conn = pyodbc.connect(conn_str, autocommit=False)
-    cursor = conn.cursor()
+    connection = pyodbc.connect(CONNECTION_STRING, autocommit=False)
+    cursor = connection.cursor()
 
-    pub_id = 2
+    publication_id = 2
     family_id = 2
 
     # Family-scoped clear + reload. cfg.SeriesFieldOption is SHARED across
@@ -107,8 +124,8 @@ def main():
     # SFO rows - a cross-family regression. Scope the delete to FYBROC only.
     cursor.execute(
         "DELETE FROM cfg.SeriesFieldOption "
-        "WHERE MetadataPublicationId=? AND PumpFamilyId=?", pub_id, family_id)
-    conn.commit()
+        "WHERE MetadataPublicationId=? AND PumpFamilyId=?", publication_id, family_id)
+    connection.commit()
 
     # Batch insert
     batch_size = 500
@@ -120,35 +137,35 @@ def main():
             " SeriesCode, WorkbookName, WorksheetName, SourceRow, SourceFieldCell, SourceValueCell, SourceSeriesCell, "
             " SelectionMarker, IsStandard) "
             "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            [(pub_id, family_id, "", fc, val, series,
+            [(publication_id, family_id, "", row_field_code, option_value, series,
               WORKBOOK, "Selections", 0, "", "", "",
               marker, is_standard)
-             for fc, val, series, marker, is_standard in batch],
+             for row_field_code, option_value, series, marker, is_standard in batch],
         )
-    conn.commit()
+    connection.commit()
 
     # Verify (FYBROC-scoped counts; Dean rows share this publication)
     total = cursor.execute(
         "SELECT COUNT(*) FROM cfg.SeriesFieldOption "
-        "WHERE MetadataPublicationId=? AND PumpFamilyId=?", pub_id, family_id
+        "WHERE MetadataPublicationId=? AND PumpFamilyId=?", publication_id, family_id
     ).fetchone()[0]
     print(f"\nPublished (FYBROC): {total} rows")
 
-    for r in cursor.execute(
+    for row_number in cursor.execute(
         "SELECT SeriesCode, COUNT(*) FROM cfg.SeriesFieldOption "
         "WHERE MetadataPublicationId=? AND PumpFamilyId=? "
-        "GROUP BY SeriesCode ORDER BY SeriesCode", pub_id, family_id
+        "GROUP BY SeriesCode ORDER BY SeriesCode", publication_id, family_id
     ).fetchall():
-        print(f"  {r[0]}: {r[1]}")
+        print(f"  {row_number[0]}: {row_number[1]}")
 
     std_total = cursor.execute(
         "SELECT COUNT(*) FROM cfg.SeriesFieldOption "
         "WHERE MetadataPublicationId=? AND PumpFamilyId=? AND IsStandard=1",
-        pub_id, family_id
+        publication_id, family_id
     ).fetchone()[0]
     print(f"\nStandard (STD) defaults published (FYBROC): {std_total}")
 
-    conn.close()
+    connection.close()
 
 
 if __name__ == "__main__":

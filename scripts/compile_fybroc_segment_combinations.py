@@ -1,3 +1,24 @@
+"""Compile the Fybroc segment-combination report from the workbook discovery.
+
+Purpose: turn the discovered workbook structure into the Fybroc segment
+combinations (candidate part-number segment value combinations) and record any
+issues found while compiling.
+
+Source / inputs: exports/workbook_discovery.json and
+config/segment_profiles/fybroc_segment_combinations.json, processed by
+src.compiler.segment_combination_compiler.
+
+Outputs / side effects: writes exports/fybroc_segment_combinations.json plus
+exports/segment_combination_candidates.csv and
+exports/segment_combination_issues.csv. No database access. The script adds the
+repository root to sys.path itself.
+
+Run:
+    uv run python scripts/compile_fybroc_segment_combinations.py
+
+Exit code: 0 unless the report contains an issue with severity "Error", in
+which case it exits non-zero with a message giving the error count.
+"""
 from __future__ import annotations
 
 import sys
@@ -26,28 +47,28 @@ def main() -> None:
         / "fybroc_segment_combinations.json",
     )
 
-    output = (
+    report_path = (
         PROJECT_ROOT
         / "exports"
         / "fybroc_segment_combinations.json"
     )
 
-    save_json(report, output)
+    save_json(report, report_path)
     save_csv(report, PROJECT_ROOT / "exports")
 
     print(f"Segments compiled: {report.segment_count}")
     print(f"Combinations compiled: {report.combination_count}")
     print(f"Issues recorded: {report.issue_count}")
-    print(f"Report written to: {output}")
+    print(f"Report written to: {report_path}")
 
-    errors = [
+    error_issues = [
         issue
         for issue in report.issues
         if issue.severity == "Error"
     ]
-    if errors:
+    if error_issues:
         raise SystemExit(
-            f"Compilation completed with {len(errors)} error(s)."
+            f"Compilation completed with {len(error_issues)} error(s)."
         )
 
 

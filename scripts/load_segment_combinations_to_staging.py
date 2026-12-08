@@ -1,3 +1,30 @@
+"""Load a segment-combination candidates CSV into the SQL staging tables.
+
+Purpose:
+  Stages the compiled segment combinations (one CSV row per combination) into
+  stg.SegmentCombinationImport under a new stg.SegmentCombinationImportBatch, then
+  prints the per-segment validation summary. The batch is hard-coded to the
+  FYBROC family code. Library functions here are also imported by other scripts.
+
+Source / inputs:
+  CSV given by --file (default exports/segment_combination_candidates.csv) with the
+  REQUIRED_COLUMNS header; SQL Server from --server / --database / --driver (env
+  DB_SERVER, DB_DATABASE, DB_DRIVER, else localhost / PumpConfiguratorDB /
+  ODBC Driver 18 for SQL Server). Reads stg.vw_SegmentCombinationImportValidation.
+
+Outputs / side effects:
+  WRITES to PumpConfiguratorDB: one stg.SegmentCombinationImportBatch row
+  (Status Loading -> Loaded or Failed) and the stg.SegmentCombinationImport rows,
+  committed in --batch-size chunks (default 2000). A CSV already loaded (same
+  SHA-256) is refused unless --replace-existing, which deletes the old batch first.
+
+Run:
+  uv run python scripts/load_segment_combinations_to_staging.py [--file CSV] [--replace-existing]
+
+Exit code: 0 on success; non-zero if the CSV is missing/invalid or already loaded
+without --replace-existing. A row-count mismatch is recorded as Status=Failed in the
+batch row but does not change the exit code.
+"""
 from __future__ import annotations
 
 import argparse
@@ -61,10 +88,10 @@ def validate_header(path: Path) -> None:
     with path.open("r", newline="", encoding="utf-8-sig") as handle:
         reader = csv.DictReader(handle)
         columns = set(reader.fieldnames or [])
-    missing = REQUIRED_COLUMNS - columns
-    if missing:
+    missing_columns = REQUIRED_COLUMNS - columns
+    if missing_columns:
         raise ValueError(
-            "CSV is missing required columns: " + ", ".join(sorted(missing))
+            "CSV is missing required columns: " + ", ".join(sorted(missing_columns))
         )
 
 
@@ -78,10 +105,10 @@ def row_batches(
     import_batch_id: int,
     batch_size: int,
 ) -> Iterable[list[tuple]]:
-    batch: list[tuple] = []
+    row_batch: list[tuple] = []
     with path.open("r", newline="", encoding="utf-8-sig") as handle:
         for row in csv.DictReader(handle):
-            batch.append(
+            row_batch.append(
                 (
                     import_batch_id,
                     row["family_code"],
@@ -100,11 +127,11 @@ def row_batches(
                     row["source_profile"],
                 )
             )
-            if len(batch) >= batch_size:
-                yield batch
-                batch = []
-    if batch:
-        yield batch
+            if len(row_batch) >= batch_size:
+                yield row_batch
+                row_batch = []
+    if row_batch:
+        yield row_batch
 
 
 def connection_string(server: str, database: str, driver: str) -> str:
@@ -115,8 +142,8 @@ def connection_string(server: str, database: str, driver: str) -> str:
 
 
 def main() -> None:
-    args = parse_args()
-    source_file = args.file.resolve()
+    arguments = parse_args()
+    source_file = arguments.file.resolve()
 
     if not source_file.exists():
         raise SystemExit(f"CSV file not found: {source_file}")
@@ -127,14 +154,14 @@ def main() -> None:
     family_code = "FYBROC"
 
     connection = pyodbc.connect(
-        connection_string(args.server, args.database, args.driver),
+        connection_string(arguments.server, arguments.database, arguments.driver),
         autocommit=False,
     )
 
     try:
         cursor = connection.cursor()
 
-        existing = cursor.execute(
+        existing_batch_row = cursor.execute(
             """
             SELECT ImportBatchId
             FROM stg.SegmentCombinationImportBatch
@@ -144,24 +171,24 @@ def main() -> None:
             source_hash,
         ).fetchone()
 
-        if existing:
-            existing_id = int(existing[0])
-            if not args.replace_existing:
+        if existing_batch_row:
+            existing_batch_id = int(existing_batch_row[0])
+            if not arguments.replace_existing:
                 raise SystemExit(
-                    f"This exact CSV is already loaded as batch {existing_id}. "
+                    f"This exact CSV is already loaded as batch {existing_batch_id}. "
                     "Use --replace-existing to reload it."
                 )
             cursor.execute(
                 "DELETE FROM stg.SegmentCombinationImport WHERE ImportBatchId = ?;",
-                existing_id,
+                existing_batch_id,
             )
             cursor.execute(
                 "DELETE FROM stg.SegmentCombinationImportBatch WHERE ImportBatchId = ?;",
-                existing_id,
+                existing_batch_id,
             )
             connection.commit()
 
-        batch_id = int(
+        created_batch_id = int(
             cursor.execute(
                 """
                 INSERT INTO stg.SegmentCombinationImportBatch
@@ -208,10 +235,10 @@ def main() -> None:
         cursor.fast_executemany = True
         loaded_count = 0
 
-        for batch in row_batches(source_file, batch_id, args.batch_size):
-            cursor.executemany(insert_sql, batch)
+        for row_batch in row_batches(source_file, created_batch_id, arguments.batch_size):
+            cursor.executemany(insert_sql, row_batch)
             connection.commit()
-            loaded_count += len(batch)
+            loaded_count += len(row_batch)
             print(
                 f"Loaded {loaded_count:,} of {expected_count:,} rows...",
                 flush=True,
@@ -236,16 +263,16 @@ def main() -> None:
             loaded_count,
             status,
             error_message,
-            batch_id,
+            created_batch_id,
         )
         connection.commit()
 
         print()
-        print(f"Import batch: {batch_id}")
+        print(f"Import batch: {created_batch_id}")
         print(f"Expected rows: {expected_count:,}")
         print(f"Loaded rows: {loaded_count:,}")
 
-        rows = cursor.execute(
+        validation_rows = cursor.execute(
             """
             SELECT
                 SegmentCode,
@@ -260,12 +287,12 @@ def main() -> None:
             WHERE ImportBatchId = ?
             ORDER BY SegmentCode;
             """,
-            batch_id,
+            created_batch_id,
         ).fetchall()
 
         print()
         print("Validation summary:")
-        for row in rows:
+        for row in validation_rows:
             print(
                 f"{row.SegmentCode}: "
                 f"{int(row.SegmentRowCount):,} rows, "

@@ -1,5 +1,17 @@
-"""Rev0.4 vs Rev0.3 FYBROC constraint/selection DIFF (READ-ONLY, no DB, no writes
-except an evidence report).
+"""Purpose: Report where the Rev0.4 Fybroc constraint/selection model differs from Rev0.3 (read-only:
+no database, the only write is an evidence report).
+Source / inputs: workbooks/Fybroc/Fybroc Configuration Rev0.3.xlsx and
+Rev0.4.xlsx (sheets Constraints, Constraint Index, Feasible Constraints,
+Selections), parsed with scripts/compile_fybroc_constraint_model.py.
+Outputs / side effects: writes docs/evidence/REV04_CONSTRAINTS/
+REV04_vs_REV03_CONSTRAINT_DIFF.{md,json} and prints a console summary. No
+database access.
+Run: uv run python scripts/compile_fybroc_rev04_constraint_diff.py
+Exit code: 0 on completion (differences are reported, not treated as failures).
+
+Nothing is loaded into SQL. This is the "see where they differ" step BEFORE any
+supersession decision.
+
 
 Reuses the authoritative Rev0.3 compiler functions (compile_fybroc_constraint_model)
 against BOTH workbooks and reports, per structure, exactly where Rev0.4 differs from
@@ -14,11 +26,6 @@ Rev0.3:
   4. Selections (option domains): (field_code, answer, series, X/STD) set diff,
      applying the SAME transform the runtime loader/audit uses (UPPER field, V6
      flange rule) so the diff reflects what would actually change in the DB.
-
-Output: docs/evidence/REV04_CONSTRAINTS/REV04_vs_REV03_CONSTRAINT_DIFF.{md,json}
-
-Nothing is loaded into SQL. This is the "see where they differ" step BEFORE any
-supersession decision.
 """
 from __future__ import annotations
 
@@ -29,16 +36,16 @@ from pathlib import Path
 
 import openpyxl
 
-ROOT = Path(__file__).resolve().parents[1]
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
 
-import scripts.compile_fybroc_constraint_model as cm  # noqa: E402
+import scripts.compile_fybroc_constraint_model as constraint_model_compiler  # noqa: E402
 from src.compiler.workbook_types import norm_series  # noqa: E402
 
-R3 = ROOT / "workbooks" / "Fybroc" / "Fybroc Configuration Rev0.3.xlsx"
-R4 = ROOT / "workbooks" / "Fybroc" / "Fybroc Configuration Rev0.4.xlsx"
-OUT_DIR = ROOT / "docs" / "evidence" / "REV04_CONSTRAINTS"
+REV03_WORKBOOK_PATH = PROJECT_ROOT / "workbooks" / "Fybroc" / "Fybroc Configuration Rev0.3.xlsx"
+REV04_WORKBOOK_PATH = PROJECT_ROOT / "workbooks" / "Fybroc" / "Fybroc Configuration Rev0.4.xlsx"
+OUTPUT_DIRECTORY = PROJECT_ROOT / "docs" / "evidence" / "REV04_CONSTRAINTS"
 
 # Selections transform (mirror audit_selections_vs_db.py / load_all_series.py)
 V6_DIN_JIS_SERIES = {"1500", "1530", "1600", "1630"}
@@ -49,279 +56,279 @@ NON_ANSI_FLANGE_ANSWERS = {"din/iso flange", "jis flange"}
 # Extraction helpers (read-only)
 # ---------------------------------------------------------------------------
 def extract_constraints(path: Path) -> dict:
-    wb = openpyxl.load_workbook(str(path), read_only=True, data_only=True)
-    matrix = cm.compile_combination_matrix(wb["Constraints"])
-    index = cm.compile_constraint_index(wb["Constraint Index"])
-    feasible = cm.compile_feasible_constraints(wb["Feasible Constraints"])
-    wb.close()
+    workbook = openpyxl.load_workbook(str(path), read_only=True, data_only=True)
+    matrix = constraint_model_compiler.compile_combination_matrix(workbook["Constraints"])
+    index = constraint_model_compiler.compile_constraint_index(workbook["Constraint Index"])
+    feasible = constraint_model_compiler.compile_feasible_constraints(workbook["Feasible Constraints"])
+    workbook.close()
     return {"matrix": matrix, "index": index, "feasible": feasible}
 
 
 def extract_selections(path: Path) -> set:
     """(field_code, answer_lower, series, is_standard) after V6 flange rule."""
-    wb = openpyxl.load_workbook(str(path), read_only=True, data_only=True)
-    ws = wb["Selections"]
+    workbook = openpyxl.load_workbook(str(path), read_only=True, data_only=True)
+    worksheet = workbook["Selections"]
     series_codes = []
-    for c in range(4, 14):
-        s = norm_series(ws.cell(row=1, column=c).value)
-        if s:
-            series_codes.append(s)
-    out = set()
-    for r in range(2, ws.max_row + 1):
-        q = ws.cell(row=r, column=2).value
-        a = ws.cell(row=r, column=3).value
-        if not q or not a:
+    for column_number in range(4, 14):
+        series_code = norm_series(worksheet.cell(row=1, column=column_number).value)
+        if series_code:
+            series_codes.append(series_code)
+    selection_rows = set()
+    for row_number in range(2, worksheet.max_row + 1):
+        question_cell = worksheet.cell(row=row_number, column=2).value
+        item = worksheet.cell(row=row_number, column=3).value
+        if not question_cell or not item:
             continue
-        field_code = str(q).strip().upper().replace(" ", "_").replace("-", "_")
-        answer = str(a).strip()
+        field_code = str(question_cell).strip().upper().replace(" ", "_").replace("-", "_")
+        answer = str(item).strip()
         for i, series in enumerate(series_codes):
-            marker = ws.cell(row=r, column=4 + i).value
-            mu = (str(marker).strip().upper() if marker is not None else "")
-            if mu in ("X", "STD"):
+            marker = worksheet.cell(row=row_number, column=4 + i).value
+            marker_text = (str(marker).strip().upper() if marker is not None else "")
+            if marker_text in ("X", "STD"):
                 if (field_code == "FLANGE_TYPE"
                         and answer.lower() in NON_ANSI_FLANGE_ANSWERS
                         and series not in V6_DIN_JIS_SERIES):
                     continue
-                out.add((field_code, answer.lower(), series, 1 if mu == "STD" else 0))
-    wb.close()
-    return out, series_codes
+                selection_rows.add((field_code, answer.lower(), series, 1 if marker_text == "STD" else 0))
+    workbook.close()
+    return selection_rows, series_codes
 
 
 # ---------------------------------------------------------------------------
 # Diff helpers
 # ---------------------------------------------------------------------------
-def _table_rowkey(headers, row):
+def build_table_row_key(headers, row):
     """Key a constraint-table row by its option-value tuple (all headers except
     the 'Allowed?' column), and return (key_tuple, allowed_verdict)."""
-    allowed_idx = next(
-        (i for i, h in enumerate(headers)
-         if str(h).strip().lower().rstrip("?") == "allowed"),
+    allowed_index = next(
+        (i for i, header in enumerate(headers)
+         if str(header).strip().lower().rstrip("?") == "allowed"),
         len(headers) - 1,
     )
-    vals = [row.get(h) for h in headers]
-    key = tuple(("" if vals[i] is None else str(vals[i]).strip())
-                for i in range(len(headers)) if i != allowed_idx)
-    verdict = ("" if vals[allowed_idx] is None else str(vals[allowed_idx]).strip())
-    return key, verdict
+    cell_values = [row.get(header) for header in headers]
+    entry_key = tuple(("" if cell_values[i] is None else str(cell_values[i]).strip())
+                for i in range(len(headers)) if i != allowed_index)
+    verdict = ("" if cell_values[allowed_index] is None else str(cell_values[allowed_index]).strip())
+    return entry_key, verdict
 
 
-def diff_feasible(f3: dict, f4: dict) -> dict:
-    names3, names4 = set(f3), set(f4)
+def diff_feasible(rev03_tables: dict, rev04_tables: dict) -> dict:
+    rev03_names, rev04_names = set(rev03_tables), set(rev04_tables)
     report = {
-        "tables_added": sorted(names4 - names3),
-        "tables_removed": sorted(names3 - names4),
+        "tables_added": sorted(rev04_names - rev03_names),
+        "tables_removed": sorted(rev03_names - rev04_names),
         "tables_changed": {},
         "tables_identical": [],
     }
-    for name in sorted(names3 & names4):
-        t3, t4 = f3[name], f4[name]
-        h3, h4 = t3["headers"], t4["headers"]
-        m3 = {}
-        for row in t3["rows"]:
-            k, v = _table_rowkey(h3, row)
-            m3[k] = v
-        m4 = {}
-        for row in t4["rows"]:
-            k, v = _table_rowkey(h4, row)
-            m4[k] = v
-        added = sorted(set(m4) - set(m3))
-        removed = sorted(set(m3) - set(m4))
-        changed = sorted(k for k in (set(m3) & set(m4)) if m3[k] != m4[k])
-        header_changed = (h3 != h4)
-        if not added and not removed and not changed and not header_changed:
+    for name in sorted(rev03_names & rev04_names):
+        rev03_table, rev04_table = rev03_tables[name], rev04_tables[name]
+        rev03_headers, rev04_headers = rev03_table["headers"], rev04_table["headers"]
+        rev03_map = {}
+        for row in rev03_table["rows"]:
+            item_key, verdict_value = build_table_row_key(rev03_headers, row)
+            rev03_map[item_key] = verdict_value
+        rev04_map = {}
+        for row in rev04_table["rows"]:
+            item_key, verdict_value = build_table_row_key(rev04_headers, row)
+            rev04_map[item_key] = verdict_value
+        added = sorted(set(rev04_map) - set(rev03_map))
+        removed = sorted(set(rev03_map) - set(rev04_map))
+        changed = sorted(item_key for item_key in (set(rev03_map) & set(rev04_map)) if rev03_map[item_key] != rev04_map[item_key])
+        is_header_changed = (rev03_headers != rev04_headers)
+        if not added and not removed and not changed and not is_header_changed:
             report["tables_identical"].append(name)
         else:
             report["tables_changed"][name] = {
-                "headers_rev03": h3, "headers_rev04": h4,
-                "header_changed": header_changed,
-                "rows_rev03": t3["row_count"], "rows_rev04": t4["row_count"],
-                "added": [{"key": list(k), "allowed": m4[k]} for k in added],
-                "removed": [{"key": list(k), "allowed": m3[k]} for k in removed],
+                "headers_rev03": rev03_headers, "headers_rev04": rev04_headers,
+                "header_changed": is_header_changed,
+                "rows_rev03": rev03_table["row_count"], "rows_rev04": rev04_table["row_count"],
+                "added": [{"key": list(item_key), "allowed": rev04_map[item_key]} for item_key in added],
+                "removed": [{"key": list(item_key), "allowed": rev03_map[item_key]} for item_key in removed],
                 "verdict_changed": [
-                    {"key": list(k), "rev03": m3[k], "rev04": m4[k]} for k in changed
+                    {"key": list(item_key), "rev03": rev03_map[item_key], "rev04": rev04_map[item_key]} for item_key in changed
                 ],
             }
     return report
 
 
-def diff_index(i3: list, i4: list) -> dict:
-    def key(e):
-        return e.get("table_name") or f"(noTable) {e.get('option1')}|{e.get('option2')}|{e.get('option3')}"
-    m3 = {key(e): e for e in i3}
-    m4 = {key(e): e for e in i4}
+def diff_index(rev03_entries: list, rev04_entries: list) -> dict:
+    def entry_key(entry):
+        return entry.get("table_name") or f"(noTable) {entry.get('option1')}|{entry.get('option2')}|{entry.get('option3')}"
+    rev03_map = {entry_key(entry): entry for entry in rev03_entries}
+    rev04_map = {entry_key(entry): entry for entry in rev04_entries}
     changed = {}
-    for k in sorted(set(m3) & set(m4)):
-        a, b = m3[k], m4[k]
+    for item_key in sorted(set(rev03_map) & set(rev04_map)):
+        item, other_item = rev03_map[item_key], rev04_map[item_key]
         fields = {}
-        for f in ("option1", "option2", "option3", "description", "series_applicability"):
-            if (a.get(f) or "") != (b.get(f) or ""):
-                fields[f] = {"rev03": a.get(f), "rev04": b.get(f)}
+        for field_name in ("option1", "option2", "option3", "description", "series_applicability"):
+            if (item.get(field_name) or "") != (other_item.get(field_name) or ""):
+                fields[field_name] = {"rev03": item.get(field_name), "rev04": other_item.get(field_name)}
         if fields:
-            changed[k] = fields
+            changed[item_key] = fields
     return {
-        "added": sorted(set(m4) - set(m3)),
-        "removed": sorted(set(m3) - set(m4)),
+        "added": sorted(set(rev04_map) - set(rev03_map)),
+        "removed": sorted(set(rev03_map) - set(rev04_map)),
         "changed": changed,
     }
 
 
-def diff_matrix(m3: dict, m4: dict) -> dict:
-    def by_field(mtx):
-        return {row["field"]: row for row in mtx["rows"]}
-    r3, r4 = by_field(m3), by_field(m4)
+def diff_matrix(rev03_map: dict, rev04_map: dict) -> dict:
+    def build_rows_by_field(matrix_info):
+        return {row["field"]: row for row in matrix_info["rows"]}
+    rev03_rows_by_field, rev04_rows_by_field = build_rows_by_field(rev03_map), build_rows_by_field(rev04_map)
     changed = {}
-    for f in sorted(set(r3) & set(r4)):
-        a, b = r3[f], r4[f]
-        d = {}
-        for k in ("list1", "list2", "combination_verdict", "answer_ref"):
-            if (a.get(k) or "") != (b.get(k) or ""):
-                d[k] = {"rev03": a.get(k), "rev04": b.get(k)}
-        if a.get("series_verdicts") != b.get("series_verdicts"):
-            d["series_verdicts"] = {"rev03": a.get("series_verdicts"),
-                                    "rev04": b.get("series_verdicts")}
-        if sorted(a.get("applicable_sizes") or []) != sorted(b.get("applicable_sizes") or []):
-            s3 = set(a.get("applicable_sizes") or [])
-            s4 = set(b.get("applicable_sizes") or [])
-            d["applicable_sizes"] = {"added": sorted(s4 - s3), "removed": sorted(s3 - s4)}
-        if d:
-            changed[f] = d
+    for field_name in sorted(set(rev03_rows_by_field) & set(rev04_rows_by_field)):
+        item, other_item = rev03_rows_by_field[field_name], rev04_rows_by_field[field_name]
+        field_diff = {}
+        for item_key in ("list1", "list2", "combination_verdict", "answer_ref"):
+            if (item.get(item_key) or "") != (other_item.get(item_key) or ""):
+                field_diff[item_key] = {"rev03": item.get(item_key), "rev04": other_item.get(item_key)}
+        if item.get("series_verdicts") != other_item.get("series_verdicts"):
+            field_diff["series_verdicts"] = {"rev03": item.get("series_verdicts"),
+                                    "rev04": other_item.get("series_verdicts")}
+        if sorted(item.get("applicable_sizes") or []) != sorted(other_item.get("applicable_sizes") or []):
+            rev03_set = set(item.get("applicable_sizes") or [])
+            rev04_set = set(other_item.get("applicable_sizes") or [])
+            field_diff["applicable_sizes"] = {"added": sorted(rev04_set - rev03_set), "removed": sorted(rev03_set - rev04_set)}
+        if field_diff:
+            changed[field_name] = field_diff
     return {
-        "fields_added": sorted(set(r4) - set(r3)),
-        "fields_removed": sorted(set(r3) - set(r4)),
-        "series_codes_rev03": m3.get("series_codes"),
-        "series_codes_rev04": m4.get("series_codes"),
+        "fields_added": sorted(set(rev04_rows_by_field) - set(rev03_rows_by_field)),
+        "fields_removed": sorted(set(rev03_rows_by_field) - set(rev04_rows_by_field)),
+        "series_codes_rev03": rev03_map.get("series_codes"),
+        "series_codes_rev04": rev04_map.get("series_codes"),
         "changed": changed,
     }
 
 
-def diff_selections(s3: set, s4: set) -> dict:
-    added = sorted(s4 - s3)
-    removed = sorted(s3 - s4)
+def diff_selections(rev03_set: set, rev04_set: set) -> dict:
+    added = sorted(rev04_set - rev03_set)
+    removed = sorted(rev03_set - rev04_set)
     # split "flag-only" (same field/answer/series present, X<->STD flip) from
     # true add/remove of an option
-    key3 = {(f, a, s): std for (f, a, s, std) in s3}
-    key4 = {(f, a, s): std for (f, a, s, std) in s4}
+    standard_flag_by_option_rev03 = {(field_name, item, series_code): is_standard for (field_name, item, series_code, is_standard) in rev03_set}
+    standard_flag_by_option_rev04 = {(field_name, item, series_code): is_standard for (field_name, item, series_code, is_standard) in rev04_set}
     flag_flips = sorted(
-        (f, a, s, key3[(f, a, s)], key4[(f, a, s)])
-        for (f, a, s) in (set(key3) & set(key4)) if key3[(f, a, s)] != key4[(f, a, s)]
+        (field_name, item, series_code, standard_flag_by_option_rev03[(field_name, item, series_code)], standard_flag_by_option_rev04[(field_name, item, series_code)])
+        for (field_name, item, series_code) in (set(standard_flag_by_option_rev03) & set(standard_flag_by_option_rev04)) if standard_flag_by_option_rev03[(field_name, item, series_code)] != standard_flag_by_option_rev04[(field_name, item, series_code)]
     )
-    true_added = sorted(k for k in (set(key4) - set(key3)))
-    true_removed = sorted(k for k in (set(key3) - set(key4)))
+    true_added = sorted(item_key for item_key in (set(standard_flag_by_option_rev04) - set(standard_flag_by_option_rev03)))
+    true_removed = sorted(item_key for item_key in (set(standard_flag_by_option_rev03) - set(standard_flag_by_option_rev04)))
     return {
-        "true_added": [list(k) for k in true_added],
-        "true_removed": [list(k) for k in true_removed],
-        "std_flag_flips": [list(x) for x in flag_flips],
-        "count_rev03": len(s3), "count_rev04": len(s4),
+        "true_added": [list(item_key) for item_key in true_added],
+        "true_removed": [list(item_key) for item_key in true_removed],
+        "std_flag_flips": [list(flip) for flip in flag_flips],
+        "count_rev03": len(rev03_set), "count_rev04": len(rev04_set),
     }
 
 
 # ---------------------------------------------------------------------------
 def main() -> int:
-    c3 = extract_constraints(R3)
-    c4 = extract_constraints(R4)
-    sel3, series3 = extract_selections(R3)
-    sel4, series4 = extract_selections(R4)
+    rev03_constraints = extract_constraints(REV03_WORKBOOK_PATH)
+    rev04_constraints = extract_constraints(REV04_WORKBOOK_PATH)
+    rev03_selections, rev03_series_codes = extract_selections(REV03_WORKBOOK_PATH)
+    rev04_selections, rev04_series_codes = extract_selections(REV04_WORKBOOK_PATH)
 
-    feas = diff_feasible(c3["feasible"], c4["feasible"])
-    idx = diff_index(c3["index"], c4["index"])
-    mtx = diff_matrix(c3["matrix"], c4["matrix"])
-    sel = diff_selections(sel3, sel4)
+    feasible_diff = diff_feasible(rev03_constraints["feasible"], rev04_constraints["feasible"])
+    index_diff = diff_index(rev03_constraints["index"], rev04_constraints["index"])
+    matrix_info = diff_matrix(rev03_constraints["matrix"], rev04_constraints["matrix"])
+    selections_diff = diff_selections(rev03_selections, rev04_selections)
 
     result = {
         "artifact": "REV04_vs_REV03_CONSTRAINT_DIFF",
         "generated_utc": datetime.now(timezone.utc).isoformat(),
-        "rev03_workbook": R3.name,
-        "rev04_workbook": R4.name,
-        "feasible": feas,
-        "constraint_index": idx,
-        "combination_matrix": mtx,
-        "selections": sel,
+        "rev03_workbook": REV03_WORKBOOK_PATH.name,
+        "rev04_workbook": REV04_WORKBOOK_PATH.name,
+        "feasible": feasible_diff,
+        "constraint_index": index_diff,
+        "combination_matrix": matrix_info,
+        "selections": selections_diff,
     }
-    OUT_DIR.mkdir(parents=True, exist_ok=True)
-    (OUT_DIR / "REV04_vs_REV03_CONSTRAINT_DIFF.json").write_text(
+    OUTPUT_DIRECTORY.mkdir(parents=True, exist_ok=True)
+    (OUTPUT_DIRECTORY / "REV04_vs_REV03_CONSTRAINT_DIFF.json").write_text(
         json.dumps(result, indent=2, ensure_ascii=False, default=str), encoding="utf-8")
 
     # ---- markdown report ----
-    L = []
-    L.append("# Rev0.4 vs Rev0.3 — FYBROC constraint & selection diff\n")
-    L.append(f"_Generated {result['generated_utc']}_  ")
-    L.append(f"Rev0.3: `{R3.name}`  Rev0.4: `{R4.name}`\n")
-    L.append("Read-only extraction via the authoritative Rev0.3 compiler functions "
+    report_lines = []
+    report_lines.append("# Rev0.4 vs Rev0.3 — FYBROC constraint & selection diff\n")
+    report_lines.append(f"_Generated {result['generated_utc']}_  ")
+    report_lines.append(f"Rev0.3: `{REV03_WORKBOOK_PATH.name}`  Rev0.4: `{REV04_WORKBOOK_PATH.name}`\n")
+    report_lines.append("Read-only extraction via the authoritative Rev0.3 compiler functions "
              "run against both workbooks. Nothing was loaded to SQL.\n")
 
-    L.append("\n## 1. Feasible Constraint tables\n")
-    L.append(f"- tables only in Rev0.4 (added): {feas['tables_added'] or '—'}\n")
-    L.append(f"- tables only in Rev0.3 (removed): {feas['tables_removed'] or '—'}\n")
-    L.append(f"- identical tables: {len(feas['tables_identical'])} "
-             f"({', '.join(feas['tables_identical']) or '—'})\n")
-    L.append(f"- CHANGED tables: {len(feas['tables_changed'])}\n")
-    for name, ch in feas["tables_changed"].items():
-        L.append(f"\n### {name}  (rows {ch['rows_rev03']} → {ch['rows_rev04']})\n")
-        if ch["header_changed"]:
-            L.append(f"- headers changed: {ch['headers_rev03']} → {ch['headers_rev04']}\n")
-        if ch["added"]:
-            L.append(f"- **added rows ({len(ch['added'])})**:\n")
-            for a in ch["added"]:
-                L.append(f"    - `{a['key']}` → {a['allowed']}\n")
-        if ch["removed"]:
-            L.append(f"- **removed rows ({len(ch['removed'])})**:\n")
-            for a in ch["removed"]:
-                L.append(f"    - `{a['key']}` → {a['allowed']}\n")
-        if ch["verdict_changed"]:
-            L.append(f"- **verdict changed ({len(ch['verdict_changed'])})**:\n")
-            for a in ch["verdict_changed"]:
-                L.append(f"    - `{a['key']}`: {a['rev03']} → {a['rev04']}\n")
+    report_lines.append("\n## 1. Feasible Constraint tables\n")
+    report_lines.append(f"- tables only in Rev0.4 (added): {feasible_diff['tables_added'] or '—'}\n")
+    report_lines.append(f"- tables only in Rev0.3 (removed): {feasible_diff['tables_removed'] or '—'}\n")
+    report_lines.append(f"- identical tables: {len(feasible_diff['tables_identical'])} "
+             f"({', '.join(feasible_diff['tables_identical']) or '—'})\n")
+    report_lines.append(f"- CHANGED tables: {len(feasible_diff['tables_changed'])}\n")
+    for name, table_change in feasible_diff["tables_changed"].items():
+        report_lines.append(f"\n### {name}  (rows {table_change['rows_rev03']} → {table_change['rows_rev04']})\n")
+        if table_change["header_changed"]:
+            report_lines.append(f"- headers changed: {table_change['headers_rev03']} → {table_change['headers_rev04']}\n")
+        if table_change["added"]:
+            report_lines.append(f"- **added rows ({len(table_change['added'])})**:\n")
+            for item in table_change["added"]:
+                report_lines.append(f"    - `{item['key']}` → {item['allowed']}\n")
+        if table_change["removed"]:
+            report_lines.append(f"- **removed rows ({len(table_change['removed'])})**:\n")
+            for item in table_change["removed"]:
+                report_lines.append(f"    - `{item['key']}` → {item['allowed']}\n")
+        if table_change["verdict_changed"]:
+            report_lines.append(f"- **verdict changed ({len(table_change['verdict_changed'])})**:\n")
+            for item in table_change["verdict_changed"]:
+                report_lines.append(f"    - `{item['key']}`: {item['rev03']} → {item['rev04']}\n")
 
-    L.append("\n## 2. Constraint Index\n")
-    L.append(f"- added: {idx['added'] or '—'}\n")
-    L.append(f"- removed: {idx['removed'] or '—'}\n")
-    L.append(f"- changed: {len(idx['changed'])}\n")
-    for k, fields in idx["changed"].items():
-        L.append(f"    - {k}: {json.dumps(fields, ensure_ascii=False)}\n")
+    report_lines.append("\n## 2. Constraint Index\n")
+    report_lines.append(f"- added: {index_diff['added'] or '—'}\n")
+    report_lines.append(f"- removed: {index_diff['removed'] or '—'}\n")
+    report_lines.append(f"- changed: {len(index_diff['changed'])}\n")
+    for item_key, fields in index_diff["changed"].items():
+        report_lines.append(f"    - {item_key}: {json.dumps(fields, ensure_ascii=False)}\n")
 
-    L.append("\n## 3. Combination Matrix\n")
-    L.append(f"- series codes Rev0.3: {mtx['series_codes_rev03']}\n")
-    L.append(f"- series codes Rev0.4: {mtx['series_codes_rev04']}\n")
-    L.append(f"- fields added: {mtx['fields_added'] or '—'}\n")
-    L.append(f"- fields removed: {mtx['fields_removed'] or '—'}\n")
-    L.append(f"- fields changed: {len(mtx['changed'])}\n")
-    for f, d in mtx["changed"].items():
-        L.append(f"    - **{f}**: {json.dumps(d, ensure_ascii=False)}\n")
+    report_lines.append("\n## 3. Combination Matrix\n")
+    report_lines.append(f"- series codes Rev0.3: {matrix_info['series_codes_rev03']}\n")
+    report_lines.append(f"- series codes Rev0.4: {matrix_info['series_codes_rev04']}\n")
+    report_lines.append(f"- fields added: {matrix_info['fields_added'] or '—'}\n")
+    report_lines.append(f"- fields removed: {matrix_info['fields_removed'] or '—'}\n")
+    report_lines.append(f"- fields changed: {len(matrix_info['changed'])}\n")
+    for field_name, field_diff in matrix_info["changed"].items():
+        report_lines.append(f"    - **{field_name}**: {json.dumps(field_diff, ensure_ascii=False)}\n")
 
-    L.append("\n## 4. Selections (option domains, post V6 flange rule)\n")
-    L.append(f"- Rev0.3 rows: {sel['count_rev03']}   Rev0.4 rows: {sel['count_rev04']}\n")
-    L.append(f"- options ADDED by Rev0.4 ({len(sel['true_added'])}):\n")
-    for k in sel["true_added"]:
-        L.append(f"    - {k[2]:6}  {k[0]:26}  {k[1]!r}\n")
-    L.append(f"- options REMOVED by Rev0.4 ({len(sel['true_removed'])}):\n")
-    for k in sel["true_removed"]:
-        L.append(f"    - {k[2]:6}  {k[0]:26}  {k[1]!r}\n")
-    L.append(f"- STD/X flag flips ({len(sel['std_flag_flips'])}):\n")
-    for x in sel["std_flag_flips"]:
-        L.append(f"    - {x[2]:6}  {x[0]:26}  {x[1]!r}  is_standard {x[3]} → {x[4]}\n")
+    report_lines.append("\n## 4. Selections (option domains, post V6 flange rule)\n")
+    report_lines.append(f"- Rev0.3 rows: {selections_diff['count_rev03']}   Rev0.4 rows: {selections_diff['count_rev04']}\n")
+    report_lines.append(f"- options ADDED by Rev0.4 ({len(selections_diff['true_added'])}):\n")
+    for item_key in selections_diff["true_added"]:
+        report_lines.append(f"    - {item_key[2]:6}  {item_key[0]:26}  {item_key[1]!r}\n")
+    report_lines.append(f"- options REMOVED by Rev0.4 ({len(selections_diff['true_removed'])}):\n")
+    for item_key in selections_diff["true_removed"]:
+        report_lines.append(f"    - {item_key[2]:6}  {item_key[0]:26}  {item_key[1]!r}\n")
+    report_lines.append(f"- STD/X flag flips ({len(selections_diff['std_flag_flips'])}):\n")
+    for flip in selections_diff["std_flag_flips"]:
+        report_lines.append(f"    - {flip[2]:6}  {flip[0]:26}  {flip[1]!r}  is_standard {flip[3]} → {flip[4]}\n")
 
-    (OUT_DIR / "REV04_vs_REV03_CONSTRAINT_DIFF.md").write_text("".join(L), encoding="utf-8")
+    (OUTPUT_DIRECTORY / "REV04_vs_REV03_CONSTRAINT_DIFF.md").write_text("".join(report_lines), encoding="utf-8")
 
     # ---- console summary ----
     print("=" * 90)
     print("REV0.4 vs REV0.3 FYBROC CONSTRAINT/SELECTION DIFF")
     print("=" * 90)
-    print(f"Feasible tables: added={feas['tables_added']} removed={feas['tables_removed']} "
-          f"changed={list(feas['tables_changed'])} identical={len(feas['tables_identical'])}")
-    for name, ch in feas["tables_changed"].items():
-        print(f"  {name}: rows {ch['rows_rev03']}->{ch['rows_rev04']}  "
-              f"+{len(ch['added'])} -{len(ch['removed'])} ~{len(ch['verdict_changed'])}"
-              f"{'  HEADERS CHANGED' if ch['header_changed'] else ''}")
-    print(f"Constraint Index: added={idx['added']} removed={idx['removed']} "
-          f"changed={list(idx['changed'])}")
-    print(f"Combination Matrix: fields_added={mtx['fields_added']} "
-          f"fields_removed={mtx['fields_removed']} changed={list(mtx['changed'])}")
-    print(f"  series Rev0.3={mtx['series_codes_rev03']}")
-    print(f"  series Rev0.4={mtx['series_codes_rev04']}")
-    print(f"Selections: rev03={sel['count_rev03']} rev04={sel['count_rev04']}  "
-          f"true_added={len(sel['true_added'])} true_removed={len(sel['true_removed'])} "
-          f"std_flips={len(sel['std_flag_flips'])}")
-    print(f"\nEvidence: {OUT_DIR / 'REV04_vs_REV03_CONSTRAINT_DIFF.md'}")
+    print(f"Feasible tables: added={feasible_diff['tables_added']} removed={feasible_diff['tables_removed']} "
+          f"changed={list(feasible_diff['tables_changed'])} identical={len(feasible_diff['tables_identical'])}")
+    for name, table_change in feasible_diff["tables_changed"].items():
+        print(f"  {name}: rows {table_change['rows_rev03']}->{table_change['rows_rev04']}  "
+              f"+{len(table_change['added'])} -{len(table_change['removed'])} ~{len(table_change['verdict_changed'])}"
+              f"{'  HEADERS CHANGED' if table_change['header_changed'] else ''}")
+    print(f"Constraint Index: added={index_diff['added']} removed={index_diff['removed']} "
+          f"changed={list(index_diff['changed'])}")
+    print(f"Combination Matrix: fields_added={matrix_info['fields_added']} "
+          f"fields_removed={matrix_info['fields_removed']} changed={list(matrix_info['changed'])}")
+    print(f"  series Rev0.3={matrix_info['series_codes_rev03']}")
+    print(f"  series Rev0.4={matrix_info['series_codes_rev04']}")
+    print(f"Selections: rev03={selections_diff['count_rev03']} rev04={selections_diff['count_rev04']}  "
+          f"true_added={len(selections_diff['true_added'])} true_removed={len(selections_diff['true_removed'])} "
+          f"std_flips={len(selections_diff['std_flag_flips'])}")
+    print(f"\nEvidence: {OUTPUT_DIRECTORY / 'REV04_vs_REV03_CONSTRAINT_DIFF.md'}")
     return 0
 
 

@@ -1,3 +1,23 @@
+"""Profile the Fybroc "Attributes and Constraints" workbook (sheet sizes + sample rows).
+
+Purpose:
+  Records each worksheet's dimensions and the populated cells of its first rows,
+  to help decide how the workbook's model/constraint sheets should be compiled.
+
+Source / inputs:
+  workbooks/Fybroc/Fybroc Attributes and Constraints.xlsx, every worksheet,
+  rows 1-30 and columns 1-50 (formulas not evaluated; data_only=False).
+
+Outputs / side effects:
+  - exports/fybroc_model_constraint_profile.json (sheet profiles + row samples)
+  - exports/fybroc_model_constraint_sheet_profile.csv (sheet profiles)
+  - No database access.
+
+Run:
+  uv run python scripts/profile_fybroc_model_constraints.py
+
+Exit code: 0 on success; non-zero (SystemExit message) if the workbook is missing.
+"""
 from __future__ import annotations
 
 import csv

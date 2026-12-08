@@ -1,5 +1,20 @@
 """Audit: U130 Reusable BOM Engine.
 
+Purpose: for a representative matrix of series, check that the BOM engine is
+grounded, deterministic and reusable (same BOM = same part number).
+
+Source / inputs: the FYBROC v2 API at http://127.0.0.1:8080/api/v2/families/FYBROC
+(`/configurations/evaluate` to build a full configuration per series,
+`/configured-products/resolve` to resolve it twice).
+
+Outputs / side effects: no files written. Calls `/configured-products/resolve`
+(which may create a configured product / BOM row on the first resolve).
+
+Run: API on 127.0.0.1:8080, then `uv run python scripts/audit_bom_engine.py`.
+
+Exit code: 0 iff every check passes, 1 otherwise (also 1 if the API is not
+reachable).
+
 For a representative matrix of full configurations, resolves each via the API and
 asserts the BOM engine invariants (grounded, deterministic, reusable identity):
 
@@ -10,94 +25,93 @@ asserts the BOM engine invariants (grounded, deterministic, reusable identity):
   - BOM <-> PN is 1:1 across the matrix: no PN maps to >1 BOM signature and no
     BOM signature maps to >1 PN  (this is the "same BOM = same PN" invariant)
 
-Requires the API server on 127.0.0.1:8080. Exit code 0 if all pass, 1 otherwise.
 """
 import json, urllib.request, urllib.error, time, sys
 
-BASE = "http://127.0.0.1:8080/api/v2/families/FYBROC"
+API_BASE_URL = "http://127.0.0.1:8080/api/v2/families/FYBROC"
 
-CASES = ["1500", "1530", "1600", "2530", "3000", "5500"]
+SERIES_CASES = ["1500", "1530", "1600", "2530", "3000", "5500"]
 
 
-def post(path, payload):
-    req = urllib.request.Request(BASE + path, data=json.dumps(payload).encode(),
+def post_json(path, payload):
+    request = urllib.request.Request(API_BASE_URL + path, data=json.dumps(payload).encode(),
                                  headers={"Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=90) as r:
-        return json.loads(r.read())
+    with urllib.request.urlopen(request, timeout=90) as http_response:
+        return json.loads(http_response.read())
 
 
-def _wait():
+def wait_for_api():
     for _ in range(40):
         try:
-            post("/configurations/evaluate", {"series": "1500", "selections": {}}); return True
+            post_json("/configurations/evaluate", {"series": "1500", "selections": {}}); return True
         except Exception:
             time.sleep(1)
     return False
 
 
 def build_full_config(series):
-    sel = {}
+    selections = {}
     for _ in range(160):
-        d = post("/configurations/evaluate", {"series": series, "selections": sel})
-        cur = d.get("current_field")
-        if cur is None:
+        response = post_json("/configurations/evaluate", {"series": series, "selections": selections})
+        current_field = response.get("current_field")
+        if current_field is None:
             break
-        o = d["allowable_options"].get(cur, [])
-        std = d.get("standard_defaults", {}).get(cur)
-        pick = std if std in o else (o[0] if o else None)
+        options = response["allowable_options"].get(current_field, [])
+        standard_default = response.get("standard_defaults", {}).get(current_field)
+        pick = standard_default if standard_default in options else (options[0] if options else None)
         if pick is None:
             break
-        sel[cur] = pick
-    return sel
+        selections[current_field] = pick
+    return selections
 
 
 def main():
-    if not _wait():
+    if not wait_for_api():
         print("FAIL: API server not reachable on 127.0.0.1:8080")
         return 1
 
-    P = [0]; F = [0]
-    def ok(cond, msg):
-        P[0] += cond; F[0] += (not cond)
-        print(f"  [{'PASS' if cond else 'FAIL'}] {msg}")
+    passed_count = [0]; failed_count = [0]
+    def check(condition, message):
+        passed_count[0] += condition; failed_count[0] += (not condition)
+        print(f"  [{'PASS' if condition else 'FAIL'}] {message}")
 
-    pn_to_sigs, sig_to_pns = {}, {}
+    signatures_by_part_number, part_numbers_by_signature = {}, {}
     print("=== U130 BOM engine ===")
-    for series in CASES:
-        sel = build_full_config(series)
-        payload = {"series": series, "selections": {"SERIES": series, **sel},
+    for series in SERIES_CASES:
+        selections = build_full_config(series)
+        payload = {"series": series, "selections": {"SERIES": series, **selections},
                    "segment_codes": {}, "requested_by": "audit_bom_engine"}
         try:
-            r1 = post("/configured-products/resolve", payload)
-            r2 = post("/configured-products/resolve", payload)
-        except urllib.error.HTTPError as e:
-            ok(False, f"{series}: resolve HTTP {e.code}")
+            first_response = post_json("/configured-products/resolve", payload)
+            second_response = post_json("/configured-products/resolve", payload)
+        except urllib.error.HTTPError as error:
+            check(False, f"{series}: resolve HTTP {error.code}")
             continue
 
-        pn = r1.get("part_number")
-        b1 = r1.get("bom"); b2 = r2.get("bom")
-        ok(bool(b1), f"{series}: BOM present in response")
-        if not b1:
+        part_number = first_response.get("part_number")
+        first_bom = first_response.get("bom"); second_bom = second_response.get("bom")
+        check(bool(first_bom), f"{series}: BOM present in response")
+        if not first_bom:
             continue
-        sig = b1.get("bom_signature") or ""
-        ok(b1.get("line_count", 0) >= 6, f"{series}: BOM has structural lines (line_count={b1.get('line_count')})")
-        ok(len(sig) == 64, f"{series}: BOM signature is 64-hex")
-        ok(b1.get("bom_parity_ok") is True, f"{series}: bom_parity_ok=True (python==sql BOM signature)")
-        ok(bool(b2) and b2.get("bom_signature") == sig,
+        signature = first_bom.get("bom_signature") or ""
+        check(first_bom.get("line_count", 0) >= 6, f"{series}: BOM has structural lines (line_count={first_bom.get('line_count')})")
+        check(len(signature) == 64, f"{series}: BOM signature is 64-hex")
+        check(first_bom.get("bom_parity_ok") is True, f"{series}: bom_parity_ok=True (python==sql BOM signature)")
+        check(bool(second_bom) and second_bom.get("bom_signature") == signature,
            f"{series}: deterministic (2nd resolve same BOM signature)")
-        ok(bool(b2) and b2.get("existing_bom") is True,
+        check(bool(second_bom) and second_bom.get("existing_bom") is True,
            f"{series}: BOM reused on 2nd resolve (existing_bom=True)")
-        pn_to_sigs.setdefault(pn, set()).add(sig)
-        sig_to_pns.setdefault(sig, set()).add(pn)
+        signatures_by_part_number.setdefault(part_number, set()).add(signature)
+        part_numbers_by_signature.setdefault(signature, set()).add(part_number)
 
     # same BOM = same PN : 1:1 both directions.
-    ok(all(len(s) == 1 for s in pn_to_sigs.values()),
-       f"no PN maps to >1 BOM signature ({sum(len(s) > 1 for s in pn_to_sigs.values())} violations)")
-    ok(all(len(p) == 1 for p in sig_to_pns.values()),
-       f"no BOM signature maps to >1 PN ({sum(len(p) > 1 for p in sig_to_pns.values())} violations)")
+    check(all(len(signatures) == 1 for signatures in signatures_by_part_number.values()),
+       f"no PN maps to >1 BOM signature ({sum(len(signatures) > 1 for signatures in signatures_by_part_number.values())} violations)")
+    check(all(len(part_numbers) == 1 for part_numbers in part_numbers_by_signature.values()),
+       f"no BOM signature maps to >1 PN ({sum(len(part_numbers) > 1 for part_numbers in part_numbers_by_signature.values())} violations)")
 
-    print(f"\n=== RESULT: {P[0]} passed, {F[0]} failed ===")
-    return 0 if F[0] == 0 else 1
+    print(f"\n=== RESULT: {passed_count[0]} passed, {failed_count[0]} failed ===")
+    return 0 if failed_count[0] == 0 else 1
 
 
 if __name__ == "__main__":

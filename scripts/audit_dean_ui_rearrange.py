@@ -1,10 +1,21 @@
 """Milestone audit: Dean UI selection-hierarchy rearrangement (presentation).
 
-Verifies the Dean field ORDER + 10-group PRESENTATION delivered by the API
-matches the authoritative Dean Data Sheet Rev 2 layout, WITHOUT changing Part
-Number assembly / parity (presentation-only) and WITHOUT touching Fybroc.
+Purpose: verify the Dean field ORDER + 10-group PRESENTATION delivered by the
+API matches the authoritative Dean Data Sheet Rev 2 layout, WITHOUT changing
+Part Number assembly / parity (presentation-only) and WITHOUT touching Fybroc.
 
-Exit-gate criteria checked (exits non-zero on any failure):
+Source / inputs: the local v2 API (http://127.0.0.1:8080/api/v2) for Dean series
+PH2110, DL200, RA3146, R5140 and Fybroc series 1500 / 5500; the ordering helpers
+and DEAN_FIELD_HIERARCHY / DEAN_FIELD_GROUPS imported from src.api.v2_routes;
+SQL Server PumpConfiguratorDB (cfg.SeriesFieldOption, cfg.PumpModelReference,
+cfg.PumpFamily) to pick a Fybroc series.
+
+Outputs / side effects: prints one [PASS]/[FAIL] line per check and a final
+"RESULT:" line. Not read-only at the API level: resolving a Dean configured
+product (requested_by "audit_dean_ui_rearrange") may create/reuse a stored
+configured product and SKU. Nothing else is written; it starts/stops nothing.
+
+Exit-gate criteria checked:
 
   1. Family-aware ordering: Dean resolve-state returns fields in the
      authoritative Smart-Number order (DEAN_FIELD_HIERARCHY), not alphabetical.
@@ -16,16 +27,19 @@ Exit-gate criteria checked (exits non-zero on any failure):
        - fields a PUMP_CONFIGURATION bundle excludes -> OMITTED (not C/F);
        - a fully bundle-excluded component group -> its header dropped;
        - identity fields (SERIES/SIZE/ALT_SIZE) -> never shown as grid C/F.
-  4. Fybroc untouched: Fybroc resolve-state returns field_groups == [] (flat)
-     and its field order is unchanged (Fybroc hierarchy, byte-for-byte).
+  4. Fybroc untouched: Fybroc ordering stays family-specific (Fybroc hierarchy,
+     not Dean's) and Fybroc ships its own grouping (Mechanical Seals for
+     horizontal, Vertical Pump for vertical, no "Other" group).
   5. PN assembly unchanged: a Dean STD config still resolves to a PN/SKU through
-     the same path (presentation reorder did not alter numbering).
+     the same path (presentation reorder did not alter numbering). The by-sku
+     lookup returns the stored configuration, and a bogus SKU is a clean
+     not-found.
 
-Run (PowerShell):
-    $env:PYTHONPATH="."; .\\.venv\\Scripts\\python.exe scripts\\audit_dean_ui_rearrange.py
+Run (API on 127.0.0.1:8080):
+    $env:PYTHONPATH="."; uv run python scripts/audit_dean_ui_rearrange.py
 
-Requires the API running locally at 127.0.0.1:8080 (the project's standard
-uvicorn start). The script starts/stops nothing; it only probes.
+Exit code: 0 iff every check passes, 1 if any check fails, 2 if the API is not
+reachable.
 """
 from __future__ import annotations
 
@@ -44,40 +58,40 @@ from src.api.v2_routes import (
 BASE = "http://127.0.0.1:8080/api/v2"
 DEAN_SERIES = ["PH2110", "DL200", "RA3146", "R5140"]
 
-_passed = 0
-_failed = 0
+passed_count = 0
+failed_count = 0
 
 
-def check(cond: bool, label: str, detail: str = "") -> None:
-    global _passed, _failed
-    if cond:
-        _passed += 1
+def check(condition: bool, label: str, detail: str = "") -> None:
+    global passed_count, failed_count
+    if condition:
+        passed_count += 1
         print(f"  [PASS] {label}" + (f" ({detail})" if detail else ""))
     else:
-        _failed += 1
+        failed_count += 1
         print(f"  [FAIL] {label}" + (f" ({detail})" if detail else ""))
 
 
 def post(path: str, payload: dict) -> dict:
-    req = urllib.request.Request(
+    request = urllib.request.Request(
         BASE + path,
         data=json.dumps(payload).encode(),
         headers={"Content-Type": "application/json"},
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=120) as r:
-        return json.loads(r.read())
+    with urllib.request.urlopen(request, timeout=120) as response:
+        return json.loads(response.read())
 
 
-def _fybroc_series() -> str | None:
+def pick_fybroc_series() -> str | None:
     """Pick a Fybroc series from the dictionary (non-Dean)."""
     import pyodbc
-    c = pyodbc.connect(
+    connection = pyodbc.connect(
         'DRIVER={ODBC Driver 18 for SQL Server};SERVER=localhost;'
         'DATABASE=PumpConfiguratorDB;Trusted_Connection=yes;Encrypt=yes;'
         'TrustServerCertificate=yes;')
-    cur = c.cursor()
-    cur.execute("""
+    cursor = connection.cursor()
+    cursor.execute("""
         SELECT TOP 1 so.SeriesCode
         FROM cfg.SeriesFieldOption so
         WHERE so.SeriesCode NOT IN (
@@ -86,13 +100,13 @@ def _fybroc_series() -> str | None:
             WHERE f.FamilyCode='DEAN')
         ORDER BY so.SeriesCode
     """)
-    row = cur.fetchone()
+    row = cursor.fetchone()
     return row[0] if row else None
 
 
 def audit_dean_ordering_and_groups() -> None:
     print("=== Dean ordering + authoritative grouping ===")
-    group_names = [g for g, _ in DEAN_FIELD_GROUPS]
+    group_names = [group for group, _ in DEAN_FIELD_GROUPS]
     for series in DEAN_SERIES:
         state = post("/families/DEAN/configurations/resolve-state",
                      {"series": series, "selections": {}})
@@ -107,24 +121,24 @@ def audit_dean_ordering_and_groups() -> None:
         # (2) grouping present and in authoritative group order
         check(isinstance(groups, list) and len(groups) >= 1,
               f"{series}: field_groups present", f"groups={len(groups)}")
-        got_group_order = [g["group"] for g in groups if g["group"] != "Other"]
-        order_ok = got_group_order == [g for g in group_names if g in got_group_order]
-        check(order_ok, f"{series}: groups in authoritative order",
+        got_group_order = [group["group"] for group in groups if group["group"] != "Other"]
+        is_order_ok = got_group_order == [group for group in group_names if group in got_group_order]
+        check(is_order_ok, f"{series}: groups in authoritative order",
               " > ".join(got_group_order))
 
         # field entries carry {field, placeholder}
-        shape_ok = all(
-            isinstance(f, dict) and "field" in f and "placeholder" in f
-            for g in groups for f in g["fields"])
-        check(shape_ok, f"{series}: every group field has field+placeholder flag")
+        is_shape_ok = all(
+            isinstance(field_entry, dict) and "field" in field_entry and "placeholder" in field_entry
+            for group in groups for field_entry in group["fields"])
+        check(is_shape_ok, f"{series}: every group field has field+placeholder flag")
 
         # (3) C/F semantics: bundle-excluded components are omitted, not C/F.
         bundle = state["selections"].get("PUMP_CONFIGURATION", "")
         excluded = _dean_pump_config_excluded_fields(
             {"PUMP_CONFIGURATION": bundle})
-        shown = {f["field"] for g in groups for f in g["fields"]}
-        no_excluded_shown = not (shown & {e for e in excluded})
-        check(no_excluded_shown, f"{series}: bundle-excluded fields omitted (not C/F)",
+        shown = {field_entry["field"] for group in groups for field_entry in group["fields"]}
+        has_no_excluded_shown = not (shown & {field_code for field_code in excluded})
+        check(has_no_excluded_shown, f"{series}: bundle-excluded fields omitted (not C/F)",
               f"bundle='{bundle}'")
 
         # SERIES is owned by the top-of-UI series selector and must never appear
@@ -132,19 +146,19 @@ def audit_dean_ordering_and_groups() -> None:
         # field (sourced from cfg.PumpModelReference for Dean) and SHOULD appear
         # so the user can pick a size after choosing a series.
         check("SERIES" not in shown, f"{series}: SERIES not shown as a grid field")
-        pump_info = next((g for g in groups if g["group"] == "Pump Information"), None)
-        size_first = (pump_info is not None and pump_info["fields"]
-                      and pump_info["fields"][0]["field"] == "SIZE"
-                      and pump_info["fields"][0]["placeholder"] is False)
-        check(size_first,
+        pump_info = next((group for group in groups if group["group"] == "Pump Information"), None)
+        is_size_first = (pump_info is not None and pump_info["fields"]
+                         and pump_info["fields"][0]["field"] == "SIZE"
+                         and pump_info["fields"][0]["placeholder"] is False)
+        check(is_size_first,
               f"{series}: SIZE is the first selectable field in Pump Information")
         check(bool(state["selections"].get("SIZE")),
               f"{series}: SIZE is STD-seeded", state["selections"].get("SIZE"))
 
         # a real (present) field is never flagged placeholder, and vice-versa
         present = set(ordered)
-        mislabeled = [f["field"] for g in groups for f in g["fields"]
-                      if f["placeholder"] and f["field"] in present]
+        mislabeled = [field_entry["field"] for group in groups for field_entry in group["fields"]
+                      if field_entry["placeholder"] and field_entry["field"] in present]
         check(not mislabeled, f"{series}: no present field mislabeled C/F",
               ",".join(mislabeled) or "none")
 
@@ -153,24 +167,24 @@ def audit_bundle_gating() -> None:
     print("=== PUMP_CONFIGURATION bundle gating (component groups) ===")
     series = "PH2110"
     # Pump Only -> Coupling/Baseplate/Motor omitted.
-    s0 = post("/families/DEAN/configurations/resolve-state",
-              {"series": series, "selections": {"PUMP_CONFIGURATION": "Pump Only"},
-               "changed_field": "PUMP_CONFIGURATION"})
-    names0 = {g["group"] for g in s0["field_groups"]}
-    check(not ({"Coupling", "Baseplate"} & names0),
-          "Pump Only: Coupling+Baseplate groups omitted", ",".join(sorted(names0)))
+    pump_only_state = post("/families/DEAN/configurations/resolve-state",
+                           {"series": series, "selections": {"PUMP_CONFIGURATION": "Pump Only"},
+                            "changed_field": "PUMP_CONFIGURATION"})
+    pump_only_names = {group["group"] for group in pump_only_state["field_groups"]}
+    check(not ({"Coupling", "Baseplate"} & pump_only_names),
+          "Pump Only: Coupling+Baseplate groups omitted", ",".join(sorted(pump_only_names)))
 
     # Full bundle -> all three appear, with real fields.
-    s1 = post("/families/DEAN/configurations/resolve-state",
-              {"series": series,
-               "selections": {"PUMP_CONFIGURATION": "Pump, Baseplate, Coupling and Motor"},
-               "changed_field": "PUMP_CONFIGURATION"})
-    gmap = {g["group"]: g for g in s1["field_groups"]}
-    for grp, min_real in (("Coupling", 1), ("Baseplate", 1), ("Motor", 1)):
-        real = sum(1 for f in gmap.get(grp, {"fields": []})["fields"]
-                   if not f["placeholder"])
-        check(grp in gmap and real >= min_real,
-              f"Full bundle: {grp} present with real field(s)", f"real={real}")
+    full_state = post("/families/DEAN/configurations/resolve-state",
+                      {"series": series,
+                       "selections": {"PUMP_CONFIGURATION": "Pump, Baseplate, Coupling and Motor"},
+                       "changed_field": "PUMP_CONFIGURATION"})
+    group_by_name = {group["group"]: group for group in full_state["field_groups"]}
+    for group_name, min_real in (("Coupling", 1), ("Baseplate", 1), ("Motor", 1)):
+        real_count = sum(1 for field_entry in group_by_name.get(group_name, {"fields": []})["fields"]
+                         if not field_entry["placeholder"])
+        check(group_name in group_by_name and real_count >= min_real,
+              f"Full bundle: {group_name} present with real field(s)", f"real={real_count}")
 
 
 def audit_fybroc_untouched() -> None:
@@ -179,19 +193,19 @@ def audit_fybroc_untouched() -> None:
     # Dean), so field_groups is intentionally non-empty - that is verified in
     # audit_fybroc_grouping(), not here. This check guards ordering isolation.
     print("=== Fybroc isolation (ordering family-specific) ===")
-    fseries = _fybroc_series()
-    check(fseries is not None, "found a Fybroc series", str(fseries))
-    if not fseries:
+    fybroc_series = pick_fybroc_series()
+    check(fybroc_series is not None, "found a Fybroc series", str(fybroc_series))
+    if not fybroc_series:
         return
     state = post("/families/FYBROC/configurations/resolve-state",
-                 {"series": fseries, "selections": {}})
+                 {"series": fybroc_series, "selections": {}})
     # Fybroc order must equal the Fybroc hierarchy ordering (not Dean's).
     ordered = state["ordered_fields"]
     check(ordered == _order_fields(ordered, "FYBROC"),
           "Fybroc fields in Fybroc hierarchy order", f"n={len(ordered)}")
     # And Dean's hierarchy must NOT describe the Fybroc order (sanity: families differ).
     check(ordered != _order_fields(ordered, "DEAN") or
-          all(fc not in DEAN_FIELD_HIERARCHY for fc in ordered),
+          all(field_code not in DEAN_FIELD_HIERARCHY for field_code in ordered),
           "Fybroc order is family-specific (not Dean-ordered)")
 
 
@@ -202,26 +216,26 @@ def audit_fybroc_grouping() -> None:
     group should appear (SERIES is omitted; every field maps to a group)."""
     print("=== Fybroc grouping (horizontal vs vertical) ===")
     # Horizontal (1500): Mechanical Seals present, no Vertical Pump.
-    h = post("/families/FYBROC/configurations/resolve-state",
-             {"series": "1500", "selections": {}})
-    hg = [g["group"] for g in h["field_groups"]]
-    check(len(hg) >= 1, "1500: grouped (field_groups non-empty)", str(hg))
-    check("Mechanical Seals" in hg, "1500: has Mechanical Seals group", str(hg))
-    check("Vertical Pump" not in hg, "1500: no Vertical Pump group (horizontal)")
-    check("Other" not in hg, "1500: no Other group")
+    horizontal_state = post("/families/FYBROC/configurations/resolve-state",
+                            {"series": "1500", "selections": {}})
+    horizontal_groups = [group["group"] for group in horizontal_state["field_groups"]]
+    check(len(horizontal_groups) >= 1, "1500: grouped (field_groups non-empty)", str(horizontal_groups))
+    check("Mechanical Seals" in horizontal_groups, "1500: has Mechanical Seals group", str(horizontal_groups))
+    check("Vertical Pump" not in horizontal_groups, "1500: no Vertical Pump group (horizontal)")
+    check("Other" not in horizontal_groups, "1500: no Other group")
 
     # Vertical (5500): Vertical Pump replaces Mechanical Seals.
-    v = post("/families/FYBROC/configurations/resolve-state",
-             {"series": "5500", "selections": {}})
-    vg = [g["group"] for g in v["field_groups"]]
-    check("Vertical Pump" in vg, "5500: has Vertical Pump group", str(vg))
-    check("Mechanical Seals" not in vg, "5500: no Mechanical Seals (vertical)")
-    check("Other" not in vg, "5500: no Other group")
+    vertical_state = post("/families/FYBROC/configurations/resolve-state",
+                          {"series": "5500", "selections": {}})
+    vertical_groups = [group["group"] for group in vertical_state["field_groups"]]
+    check("Vertical Pump" in vertical_groups, "5500: has Vertical Pump group", str(vertical_groups))
+    check("Mechanical Seals" not in vertical_groups, "5500: no Mechanical Seals (vertical)")
+    check("Other" not in vertical_groups, "5500: no Other group")
     # The Vertical Pump group carries the setting/tailpipe fields.
-    vpump = next((g for g in v["field_groups"] if g["group"] == "Vertical Pump"), None)
-    vfields = {f["field"] for f in (vpump["fields"] if vpump else [])}
-    check(bool(vfields & {"SETTING", "SETTING/LENGTH"}),
-          "5500: Vertical Pump has a setting field", str(sorted(vfields)))
+    vertical_pump_group = next((group for group in vertical_state["field_groups"] if group["group"] == "Vertical Pump"), None)
+    vertical_fields = {field_entry["field"] for field_entry in (vertical_pump_group["fields"] if vertical_pump_group else [])}
+    check(bool(vertical_fields & {"SETTING", "SETTING/LENGTH"}),
+          "5500: Vertical Pump has a setting field", str(sorted(vertical_fields)))
 
 
 def audit_pn_unchanged() -> None:
@@ -229,21 +243,21 @@ def audit_pn_unchanged() -> None:
     for series in ("PH2110", "DL200"):
         state = post("/families/DEAN/configurations/resolve-state",
                      {"series": series, "selections": {}})
-        sel = dict(state["selections"])
-        sel["SERIES"] = series
-        seg = {k: v for k, v in state["resolved_codes"].items() if v}
-        res = post("/families/DEAN/configured-products/resolve",
-                   {"series": series, "selections": sel, "segment_codes": seg,
-                    "requested_by": "audit_dean_ui_rearrange"})
-        check(bool(res.get("part_number")), f"{series}: resolves to a PN",
-              res.get("part_number", ""))
-        check(bool(res.get("sku")), f"{series}: resolves to a SKU",
-              res.get("sku", ""))
+        selections = dict(state["selections"])
+        selections["SERIES"] = series
+        segment_codes = {segment_name: value for segment_name, value in state["resolved_codes"].items() if value}
+        resolve_response = post("/families/DEAN/configured-products/resolve",
+                        {"series": series, "selections": selections, "segment_codes": segment_codes,
+                         "requested_by": "audit_dean_ui_rearrange"})
+        check(bool(resolve_response.get("part_number")), f"{series}: resolves to a PN",
+              resolve_response.get("part_number", ""))
+        check(bool(resolve_response.get("sku")), f"{series}: resolves to a SKU",
+              resolve_response.get("sku", ""))
 
 
-def _get(path: str) -> dict:
-    with urllib.request.urlopen(BASE + path, timeout=90) as r:
-        return json.loads(r.read())
+def get(path: str) -> dict:
+    with urllib.request.urlopen(BASE + path, timeout=90) as response:
+        return json.loads(response.read())
 
 
 def audit_sku_lookup() -> None:
@@ -253,28 +267,28 @@ def audit_sku_lookup() -> None:
     print("=== SKU lookup (by-sku) ===")
     state = post("/families/DEAN/configurations/resolve-state",
                  {"series": "PH2110", "selections": {}})
-    sel = dict(state["selections"]); sel["SERIES"] = "PH2110"
-    seg = {k: v for k, v in state["resolved_codes"].items() if v}
-    res = post("/families/DEAN/configured-products/resolve",
-               {"series": "PH2110", "selections": sel, "segment_codes": seg,
-                "requested_by": "audit_dean_ui_rearrange"})
-    sku = res.get("sku")
+    selections = dict(state["selections"]); selections["SERIES"] = "PH2110"
+    segment_codes = {segment_name: value for segment_name, value in state["resolved_codes"].items() if value}
+    resolve_response = post("/families/DEAN/configured-products/resolve",
+                    {"series": "PH2110", "selections": selections, "segment_codes": segment_codes,
+                     "requested_by": "audit_dean_ui_rearrange"})
+    sku = resolve_response.get("sku")
     check(bool(sku), "a Dean SKU exists to look up", sku)
     if not sku:
         return
 
     import urllib.parse
-    look = _get(f"/configured-products/by-sku/{urllib.parse.quote(sku, safe='')}")
-    check(look.get("found") is True, "lookup returns found=True", sku)
-    check((look.get("family") or "").upper() == "DEAN", "lookup family is DEAN",
-          look.get("family"))
-    check(len(look.get("selections", {})) > 0, "lookup returns stored selections",
-          f"{len(look.get('selections', {}))} fields")
-    check(len(look.get("field_groups", [])) >= 1,
+    lookup = get(f"/configured-products/by-sku/{urllib.parse.quote(sku, safe='')}")
+    check(lookup.get("found") is True, "lookup returns found=True", sku)
+    check((lookup.get("family") or "").upper() == "DEAN", "lookup family is DEAN",
+          lookup.get("family"))
+    check(len(lookup.get("selections", {})) > 0, "lookup returns stored selections",
+          f"{len(lookup.get('selections', {}))} fields")
+    check(len(lookup.get("field_groups", [])) >= 1,
           "lookup returns Dean grouped field_groups",
-          f"{len(look.get('field_groups', []))} groups")
+          f"{len(lookup.get('field_groups', []))} groups")
 
-    missing = _get("/configured-products/by-sku/NO-SUCH-SKU-XYZ")
+    missing = get("/configured-products/by-sku/NO-SUCH-SKU-XYZ")
     check(missing.get("found") is False, "bogus SKU returns found=False")
     check(bool(missing.get("errors")), "bogus SKU returns an error message")
 
@@ -283,8 +297,8 @@ def main() -> int:
     try:
         post("/families/DEAN/configurations/resolve-state",
              {"series": DEAN_SERIES[0], "selections": {}})
-    except (urllib.error.URLError, OSError) as e:
-        print(f"ERROR: API not reachable at {BASE} ({e}). Start the local API first.")
+    except (urllib.error.URLError, OSError) as error:
+        print(f"ERROR: API not reachable at {BASE} ({error}). Start the local API first.")
         return 2
 
     audit_dean_ordering_and_groups()
@@ -295,9 +309,9 @@ def main() -> int:
     audit_sku_lookup()
 
     print("=" * 76)
-    print(f"RESULT: {_passed} passed, {_failed} failed")
+    print(f"RESULT: {passed_count} passed, {failed_count} failed")
     print("=" * 76)
-    return 0 if _failed == 0 else 1
+    return 0 if failed_count == 0 else 1
 
 
 if __name__ == "__main__":

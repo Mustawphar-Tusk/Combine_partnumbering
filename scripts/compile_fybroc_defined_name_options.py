@@ -1,3 +1,21 @@
+"""Compile the Fybroc defined-name option sets into report files.
+
+Purpose: run the defined-name option compiler for Fybroc so each defined-name
+field and its options are listed with any issues found.
+
+Source / inputs: exports/workbook_discovery.json (workbook discovery output) and
+config/option_profiles/fybroc_defined_names.json (option profile), processed by
+src.compiler.defined_name_option_compiler.compile_defined_name_options.
+
+Outputs / side effects: writes exports/fybroc_defined_name_options.json and the
+CSV exports (via save_csv) into exports/. Prints field, option and issue counts.
+No database access.
+
+Run: uv run python scripts/compile_fybroc_defined_name_options.py
+
+Exit code: non-zero (SystemExit with a message) if any recorded issue has
+severity "Error"; otherwise 0.
+"""
 from __future__ import annotations
 
 import sys
