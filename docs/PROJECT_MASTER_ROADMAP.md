@@ -1069,7 +1069,7 @@ P190	closeout	PENDING
 # 12. Current Project Checkpoint
 
 MASTER ROADMAP
-Version:            1.36
+Version:            1.37
 
 Current Phase:      D — Dean Completion
 Current Milestone:  D110 PN DROP Additional Options + Testing/Documentation
@@ -1097,6 +1097,18 @@ Status:             D100 + D110 + D120 + D130 + D140 + D145 + D155 complete
                     (2026-08-26). F180 signoff remains prepared, awaiting
                     engineering signature (parallel; Dean is net-new work that
                     does not modify frozen Fybroc data).
+
+CHANGE (v1.37): DEAN pricing per engineering pricing guidance (Dean maintenance,
+owner instruction; not a milestone advance). Dean Pricing Matrix 'Std Options',
+'COUPLINGS', 'Shaft Configuration', 'Base Plates' re-extracted: number = list +
+price, X = STD $0, C/F = engineer, blank not published; a priced 'None' option is
+an OPTION_CREDIT (list - None price); custom options (Custom, Socket Weld, Overbore,
+GFL) not published, custom values (C/F, (XX) Titanium, Seal Reference Table) price
+C/F; Grafoil and Sealed are $0; Economy = Formed baseplate; lugs Required = C/F.
+New version DEAN-MATRIX-20260826-V2 (id 12, 32,586 rules; V1 kept). Profile
+config/pricing_profiles/dean_std_options.json; compile_dean_pricing.py rewritten;
+v2_routes.py Dean branch rewritten; audit_dean_pricing.py rewritten. See
+docs/evidence/D120/DEAN_PRICING_GUIDANCE_EXIT.md.
 
 CHANGE (v1.36): FYBROC 5500 pricing per engineering pricing guidance (Fybroc
 maintenance, owner instruction). Rev0.4 '5500 Pricing' / '5500 Motors' /

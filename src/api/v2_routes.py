@@ -607,6 +607,14 @@ DEAN_PUMP_CONFIG_INCLUDES = {
 DEAN_BUNDLE_GATED_COMPONENTS = {"MOTOR"}
 
 
+@lru_cache(maxsize=1)
+def _dean_pricing_profile() -> dict:
+    """Engineering pricing guidance for Dean (config/pricing_profiles/dean_std_options.json):
+    which Std Options fields are priced, and which values are custom or priceless."""
+    path = _PRICING_ROOT / "config" / "pricing_profiles" / "dean_std_options.json"
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
 def _dean_pump_config_excluded_fields(selections: dict) -> set[str]:
     """Fields that are NOT applicable given the chosen PUMP_CONFIGURATION bundle.
 
@@ -3290,32 +3298,26 @@ async def resolve_configured_product(family: str, body: ResolveRequest, request:
             _dean_excluded = _dean_pump_config_excluded_fields(body.selections)
 
             def _dean_price_by_conditions(component_code, require_field=None,
-                                          require_value=None):
-                """Price a Dean component whose PriceRule's conditions ALL match the
-                current selections. A rule matches iff EVERY one of its
-                PriceConditions is satisfied by a selection (SIZE + PUMP_MATERIAL +
-                driving field(s)).
-
-                For OPTION_ADDER we additionally REQUIRE the rule to carry a
-                condition on the specific field being priced (require_field=value),
-                so pricing CASING_MATERIAL only ever returns a CASING_MATERIAL adder
-                rule - not just any rule whose conditions happen to be satisfied by
-                the full selection set. Returns (amount, detail) or None."""
-                sel_pairs = []
-                for fc, v in body.selections.items():
-                    if v is None or str(v).strip() == "":
-                        continue
-                    sel_pairs.append({"f": fc.upper(),
-                                      "v": str(v).strip().lower().replace("_", " ")})
+                                          require_value=None, overrides=None):
+                """Look up the Dean PriceRule of `component_code` whose PriceConditions
+                ALL match the current selections (plus SIZE, plus `overrides` that
+                map a configurator value onto the pricing vocabulary). With
+                `require_field`, the rule must also carry a condition on exactly that
+                field=value, so an option only returns its own rule.
+                Returns (amount, detail, status) with status 'found' or 'cf', or None."""
+                merged = {fc.upper(): v for fc, v in body.selections.items()}
                 if size_val:
-                    sel_pairs.append({"f": "SIZE",
-                                      "v": str(size_val).strip().lower().replace("_", " ")})
-                sel_json = json.dumps(sel_pairs)
+                    merged["SIZE"] = size_val
+                merged.update(overrides or {})
+                sel_pairs = [{"f": fc, "v": str(v).strip().lower().replace("_", " ")}
+                             for fc, v in merged.items()
+                             if v is not None and str(v).strip() != ""]
                 sql = ["""
-                    SELECT TOP 1 pr.Amount, pr.SourceOptionValue
+                    SELECT TOP 1 pr.Amount, pr.SourceOptionValue, pr.PricingStatus
                     FROM price.PriceRule pr
                     JOIN price.PriceBookVersion pbv ON pbv.PriceBookVersionId = pr.PriceBookVersionId AND pbv.IsCurrent = 1
-                    WHERE pr.ComponentCode = ? AND pr.IsActive = 1 AND pr.PricingStatus = 'found'
+                    WHERE pr.ComponentCode = ? AND pr.IsActive = 1
+                      AND pr.PricingStatus IN ('found', 'call_for_price')
                       AND (pr.SeriesCode = ? OR pr.SeriesCode LIKE ?)
                       AND NOT EXISTS (
                           SELECT 1 FROM price.PriceCondition pc
@@ -3326,10 +3328,8 @@ async def resolve_configured_product(family: str, body: ResolveRequest, request:
                                   AND s.v = LOWER(REPLACE(LTRIM(RTRIM(pc.ComparisonValue)), '_', ' '))
                             )
                       )"""]
-                params = [component_code, body.series, f"{body.series}%", sel_json]
+                params = [component_code, body.series, f"{body.series}%", json.dumps(sel_pairs)]
                 if require_field is not None:
-                    # The rule MUST have a condition on exactly this field+value,
-                    # so the adder returned is the one for the field being priced.
                     sql.append("""
                       AND EXISTS (
                           SELECT 1 FROM price.PriceCondition pc2
@@ -3341,49 +3341,129 @@ async def resolve_configured_product(family: str, body: ResolveRequest, request:
                                str(require_value).strip().lower().replace("_", " ")]
                 sql.append(" ORDER BY pr.Priority")
                 row = cursor.execute("".join(sql), *params).fetchone()
-                if row and row[0] is not None:
-                    return float(row[0]), row[1]
-                return None
+                if row is None:
+                    return None
+                if row[2] == "found" and row[0] is not None:
+                    return float(row[0]), row[1], "found"
+                return None, row[1], "cf"
 
-            # (1) OPTION_ADDER: one rule per (SIZE, PUMP_MATERIAL, <field>=<value>).
-            # For each selected option field that is applicable (not gated out),
-            # look up its adder and add |amount|.
-            for fc, val in body.selections.items():
-                fcu = fc.upper()
-                if fcu in ("SERIES", "ALT_SIZE", "SIZE", "PUMP_MATERIAL",
-                           "PUMP_CONFIGURATION"):
-                    continue
-                if fcu in _dean_excluded:
-                    continue
-                if val is None or str(val).strip() == "":
-                    continue
-                priced = _dean_price_by_conditions(
-                    "OPTION_ADDER", require_field=fcu, require_value=val)
-                if priced is not None:
-                    amt = abs(priced[0])
-                    pricing.append({"component": f"Adder: {fcu}", "amount": amt,
-                                    "detail": priced[1]})
-                    _add_component(f"Adder: {fcu}", val, amt, priced[1])
+            def _dean_is_standard(field_code, value):
+                """True when `value` is the model STD for this series + size."""
+                return cursor.execute(
+                    "SELECT TOP 1 1 FROM cfg.SeriesFieldOption "
+                    "WHERE MetadataPublicationId = ? AND SeriesCode = ? AND FieldCode = ? "
+                    "AND OptionValue = ? AND IsStandard = 1"
+                    + _size_option_clause(_selected_size(body.selections))[0],
+                    pub_id, body.series, field_code, value,
+                    *_size_option_clause(_selected_size(body.selections))[1]).fetchone() is not None
 
-            # (2) COUPLING / BASEPLATE / SHAFT_CONFIG - gated by Pump Config.
+            def _dean_value_in(mapping, field_code, value):
+                wanted = _norm(value)
+                return any(_norm(v) == wanted
+                           for v in mapping.get("*", []) + mapping.get(field_code, []))
+
+            def _dean_add_line(label, value, amount, detail):
+                """Priced line (amount may be negative for an OPTION_CREDIT)."""
+                pricing.append({"component": label, "amount": amount, "detail": detail})
+                _add_component(label, value, amount, detail)
+
+            _dean_profile = _dean_pricing_profile()
+
+            # One read of this model's Std Options rules (SIZE + PUMP_MATERIAL + one
+            # option field=value), keyed (component, FIELD, normalized value).
+            _dean_option_rules = {}
+            for _rc, _rf, _rv, _ra, _rd, _rs in cursor.execute("""
+                SELECT pr.ComponentCode, pc3.FieldCode, pc3.ComparisonValue,
+                       pr.Amount, pr.SourceOptionValue, pr.PricingStatus
+                FROM price.PriceRule pr
+                JOIN price.PriceBookVersion pbv ON pbv.PriceBookVersionId = pr.PriceBookVersionId AND pbv.IsCurrent = 1
+                JOIN price.PriceCondition pc3 ON pc3.PriceRuleId = pr.PriceRuleId
+                     AND UPPER(pc3.FieldCode) NOT IN ('SIZE', 'PUMP_MATERIAL')
+                WHERE pr.ComponentCode IN ('OPTION_ADDER', 'OPTION_CREDIT') AND pr.IsActive = 1
+                  AND pr.PricingStatus IN ('found', 'call_for_price')
+                  AND (pr.SeriesCode = ? OR pr.SeriesCode LIKE ?)
+                  AND EXISTS (SELECT 1 FROM price.PriceCondition c1 WHERE c1.PriceRuleId = pr.PriceRuleId
+                              AND UPPER(c1.FieldCode) = 'SIZE'
+                              AND LOWER(REPLACE(LTRIM(RTRIM(c1.ComparisonValue)), '_', ' ')) = ?)
+                  AND EXISTS (SELECT 1 FROM price.PriceCondition c2 WHERE c2.PriceRuleId = pr.PriceRuleId
+                              AND UPPER(c2.FieldCode) = 'PUMP_MATERIAL'
+                              AND LOWER(REPLACE(LTRIM(RTRIM(c2.ComparisonValue)), '_', ' ')) = ?)
+                """, body.series, f"{body.series}%", _norm(size_val),
+                    _norm(body.selections.get("PUMP_MATERIAL"))).fetchall():
+                _dean_option_rules[(_rc, _rf.upper(), _norm(_rv))] = (_ra, _rd, _rs)
+
+            def _dean_option_hit(component_code, field_code, value):
+                row = _dean_option_rules.get((component_code, field_code, _norm(value)))
+                if row is None:
+                    return None
+                if row[2] == "found" and row[0] is not None:
+                    return float(row[0]), row[1], "found"
+                return None, row[1], "cf"
+
+            # (1) Std Options (Dean Pricing Matrix): price of each selected option.
+            # Order: custom value -> C/F; matrix rule (number / X = $0 / C/F);
+            # OPTION_CREDIT (a priced 'None' removes the item: list - None price);
+            # priceless value -> $0; model STD -> $0; otherwise C/F (not in matrix).
+            for group_label, fcu in _dean_profile["std_options_fields"].items():
+                val = body.selections.get(fcu)
+                if fcu in _dean_excluded or val is None or str(val).strip() == "":
+                    continue
+                if _dean_value_in(_dean_profile["custom_values"], fcu, val):
+                    _add_component(group_label, val, None, "custom option: price set by an application engineer")
+                    continue
+                hit = _dean_option_hit("OPTION_ADDER", fcu, val)
+                if hit is not None:
+                    _record(group_label, val, hit)
+                    continue
+                credit = _dean_option_hit("OPTION_CREDIT", fcu, val)
+                if credit is not None and credit[2] == "found":
+                    _dean_add_line(group_label, val, -credit[0], f"{credit[1]} (credit: option removed)")
+                    continue
+                if (_dean_value_in(_dean_profile["priceless_values"], fcu, val)
+                        or _dean_is_standard(fcu, val)):
+                    _dean_add_line(group_label, val, 0.0, "STD / not a price adder")
+                    continue
+                _add_component(group_label, val, None, "not in price matrix")
+
+            # (2) Coupling / Baseplate / Shaft Configuration (their own sheets).
+            _dean_overrides = {}
+            _baseplate_type = _norm(body.selections.get("BASEPLATE_TYPE"))
+            if _baseplate_type == "economy":
+                _dean_overrides["BASEPLATE_TYPE"] = "Formed"  # engineering: Economy == Formed
+            if not body.selections.get("DRIP_PAN"):
+                _dean_overrides["DRIP_PAN"] = "NONE"
             _dean_components = [
-                ("COUPLING", "Coupling", "COUPLING"),
-                ("BASEPLATE", "Baseplate", "BASEPLATE"),
-                ("SHAFT_CONFIG", "Shaft Configuration", "SHAFT"),
+                ("COUPLING", "Coupling", "COUPLING", "COUPLING_TYPE"),
+                ("BASEPLATE", "Baseplate", "BASEPLATE", "BASEPLATE_TYPE"),
+                ("SHAFT_CONFIG", "Shaft Configuration", "SHAFT", "SHAFT_CONFIGURATION"),
             ]
-            for comp_code, label, group in _dean_components:
-                # If the whole component group is gated out by Pump Configuration,
-                # it is not part of the pump -> no charge, not even C/F.
+            for comp_code, label, group, driver_field in _dean_components:
+                # A component group gated out by Pump Configuration is not part of the pump.
                 grp_fields = DEAN_COMPONENT_GROUP_FIELDS.get(group, set())
                 if grp_fields and grp_fields <= _dean_excluded:
                     continue
-                priced = _dean_price_by_conditions(comp_code)
-                if priced is not None:
-                    amt = abs(priced[0])
-                    pricing.append({"component": label, "amount": amt, "detail": priced[1]})
-                    _add_component(label, None, amt, priced[1])
+                driver_value = body.selections.get(driver_field)
+                if driver_value and _dean_value_in(_dean_profile["custom_values"], driver_field, driver_value):
+                    _add_component(label, driver_value, None, "custom option: price set by an application engineer")
+                    continue
+                if comp_code in ("COUPLING", "BASEPLATE") and _norm(driver_value) == "none":
+                    _dean_add_line(label, driver_value, 0.0, f"no {label.lower()}")
+                    continue
+                component_hit = _dean_price_by_conditions(comp_code, overrides=_dean_overrides)
+                if component_hit is None:
+                    _add_component(label, driver_value, None, "not in price matrix")
                 else:
-                    _add_component(label, None, None)
+                    _record(label, driver_value, component_hit)
+
+            # Baseplate lugs (Base Plates I:Y): Not Required = STD ($0), Required = C/F.
+            for lug_label, lug_field in _dean_profile["baseplate_lug_fields"].items():
+                lug_value = body.selections.get(lug_field)
+                if lug_field in _dean_excluded or not lug_value:
+                    continue
+                if _norm(lug_value) == "required":
+                    _add_component(lug_label, lug_value, None, "price set by an application engineer")
+                else:
+                    _dean_add_line(lug_label, lug_value, 0.0, "STD / not required")
 
             # MOTOR price (Motor Numbering.xlsm): price the resolved motor by its
             # 4-char Combined Alphanumeric Code via price.DeanMotorPrice. The

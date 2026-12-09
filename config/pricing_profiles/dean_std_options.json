@@ -1,0 +1,78 @@
+{
+  "schema_version": 1,
+  "family_code": "DEAN",
+  "source_workbook": "workbooks/Dean/Dean Pricing Matrix.xlsx",
+  "_note": "Engineering pricing guidance for the Dean Pricing Matrix. Read by scripts/compile_dean_pricing.py (what to publish) and src/api/v2_routes.py (how a selection is priced). Std Options: row 3 = field group, row 4 = option, rows 5-495 = series/size/pump material. Cell meaning: number = price of choosing that option (list + price), 'X'/'x' = STD (included in the list price, $0), 'C/F' = price set by an application engineer, blank = not applicable.",
+  "std_options_fields": {
+    "Casing Material": "CASING_MATERIAL",
+    "Casing Drain": "CASING_DRAIN",
+    "Casing Taps": "CASING_TAPS",
+    "Casing Gasket": "CASING_GASKET",
+    "Flange Configuration": "FLANGE_CONFIGURATION",
+    "Spot Facing": "SPOT_FACING",
+    "Casing Wear Ring": "CASING_WEAR_RING",
+    "Casing Mounting": "CASING_MOUNTING",
+    "Seal Chamber Configuration": "SEAL_CHAMBER_CONFIG",
+    "Shipping Gasket": "SHIPPING_GASKET",
+    "Casing Heat Jacket": "CASING_HEAT_JACKET",
+    "Impeller Balance": "IMPELLER_BALANCE",
+    "Impeller Material": "IMPELLER_MATERIAL",
+    "Impeller Wear Ring": "IMPELLER_WEAR_RING_MATERIAL",
+    "Bearing Lubrication": "BEARING_LUBRICATION",
+    "Bearing Seal": "BEARING_SEAL",
+    "Oiler": "OILER_OPTIONS",
+    "Sight Glass": "SIGHT_GLASS",
+    "Bearing Frame Cooling": "BEARING_FRAME_COOLING",
+    "Magnetic Drain": "MAGNETIC_DRAIN",
+    "Expansion Chamber": "EXPANSION_CHAMBER",
+    "Coupling Guard": "COUPLING_GUARD",
+    "Pumping Ring": "PUMPING_RING",
+    "Min Flo Bushing": "MIN_FLO_BUSHING",
+    "Paint": "PAINT_OPTIONS",
+    "Coating": "COATING",
+    "Aux Nameplate": "AUXILLARY_NAMEPLATE",
+    "Crating": "CRATING"
+  },
+  "_excluded_groups_note": "Shaft Configuration is priced from the 'Shaft Configuration' sheet (series + pump material + shaft material), not from Std Options CS:CX (markers only).",
+  "excluded_groups": ["Shaft Configuration"],
+  "_credit_options_note": "A priced 'None' option removes the item: list - None price (guidance). The sheet stores some as negative numbers; the absolute value is deducted.",
+  "credit_options": ["None", "NONE", "No Taps"],
+  "_value_aliases_note": "Matrix option header -> configurator option value (Pump Constraints vocabulary).",
+  "value_aliases": {
+    "CASING_MATERIAL": {"None": "Less Casing"},
+    "CASING_DRAIN": {"None": "Not Required"},
+    "CASING_TAPS": {"No Taps": "NONE"},
+    "CASING_MOUNTING": {"Pedestal Mount": "Pedestal", "Cooled Pedestal Mount": "Cooled Pedestal"},
+    "MIN_FLO_BUSHING": {"Type O": "Type-O", "Type S": "Type-S"},
+    "COATING": {"Not Required": "NONE"},
+    "SHAFT_CONFIGURATION": {"Motor w/Shaft Extension": "Motor w/ Shaft Extension"}
+  },
+  "_custom_options_note": "Matrix columns that are custom options (guidance: not selectable price adders). They are not published; choosing the configurator's custom value prices as C/F.",
+  "custom_options": {
+    "*": ["Custom"],
+    "CASING_DRAIN": ["Socket Weld Nipple", "Socket Weld Valve", "Socket Weld Valve and Flange", "Gusseted Socket Weld"],
+    "SEAL_CHAMBER_CONFIG": ["Overbore"],
+    "BEARING_LUBRICATION": ["GFL"]
+  },
+  "_custom_values_note": "Configurator values that are custom: always C/F (price set by an application engineer).",
+  "custom_values": {
+    "*": ["C/F"],
+    "CASING_MATERIAL": ["(XX) Titanium"],
+    "IMPELLER_MATERIAL": ["(XX) Titanium"],
+    "CRATING": ["Seal Reference Table"]
+  },
+  "_priceless_values_note": "Configurator values that are not price adders (guidance): always $0.",
+  "priceless_values": {
+    "CASING_GASKET": ["Grafoil"],
+    "BEARING_LUBRICATION": ["Sealed"]
+  },
+  "_baseplate_note": "Base Plates B:G: series + frame size + baseplate type (Economy = Formed) + drip pan (material '... w/ SS Drip Pan' = Stainless, otherwise NONE). Lug columns I:Y: 'Not Required' = STD ($0), 'Required' = C/F.",
+  "baseplate_lug_fields": {
+    "Alignment Lugs": "ALIGNMENT_LUGS",
+    "Lifting Lugs": "LIFTING_LUGS",
+    "Levelling Screws": "LEVELLING_SCREWS",
+    "Grounding Lug": "GROUNDING_LUG",
+    "Isolation Pads": "ISOLATION_PADS",
+    "Stilts": "STILTS"
+  }
+}
