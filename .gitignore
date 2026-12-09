@@ -55,3 +55,6 @@ _tmp_*
 
 # Assistant working rules (local only)
 .kiro/
+
+# Database backup kept inside the project folder (shared out of band, never in git)
+database_backup/
