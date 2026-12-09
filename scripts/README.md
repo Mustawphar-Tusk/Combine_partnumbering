@@ -16,7 +16,7 @@ uv run python scripts/<name>.py [--dry-run]
 - One-time scripts that were removed are listed in [docs/RETIRED_SCRIPTS.md](../docs/RETIRED_SCRIPTS.md).
 - Every script starts with the same header (Purpose, Source / inputs, Outputs / side effects,
   Run, Exit code) and uses descriptive names. New and edited scripts follow
-  [.kiro/steering/script-conventions.md](../.kiro/steering/script-conventions.md).
+  the project's script conventions (kept locally, not in git).
 
 ## 1. Regression gate and audits
 

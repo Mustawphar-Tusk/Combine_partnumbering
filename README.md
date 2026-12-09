@@ -78,7 +78,6 @@ active `cfg.MetadataPublication` that the Fybroc loaders and one-off fixes creat
 | `vba/` | Excel API client module for the Fybroc price estimator |
 | `docs/` | Documentation hub, roadmap, design notes, ADRs, milestones, evidence, history ([hub](docs/README.md)) |
 | `external_testing/` | Vercel, Render and ngrok test deployment notes |
-| `.kiro/steering/` | Project working rules (package manager, effort mode, milestone exit audit) |
 | `exports/` | Generated compiler output. Gitignored except the two JSON files the tests read |
 | `workbooks/` | Excel source workbooks. Gitignored |
 | `artifacts/` | Delivered Excel artifacts (for example the M020 Fybroc API workbook). Gitignored |
