@@ -54,8 +54,8 @@ The data is **not** in the repository. There are two ways to get a working datab
 Use `scripts/install_database.py` (tested on a scratch database on 2026-08-27):
 
 1. **Copy everything (schema + data), recommended.** On the source machine:
-   `uv run python scripts/install_database.py backup --file <path>.bak`
-   (the SQL Server service account must be able to write to the folder). Copy the `.bak`
+   `uv run python scripts/install_database.py backup`
+   (writes `%USERPROFILE%\SQLBackups\PumpConfiguratorDB_<date>.bak`; one-time setup so SQL Server can write there: `icacls "%USERPROFILE%\SQLBackups" /grant "NT Service\MSSQLSERVER:(OI)(CI)M"`). Copy the `.bak`
    to the new server, then:
    `uv run python scripts/install_database.py restore --file <path>.bak --database PumpConfiguratorDB`
    Check with `compare` (see the script header). A restore to a test database matched the

@@ -19,6 +19,7 @@ Exit code: 0 on success; 'compare' returns 0 iff schema and row counts equal --r
 from __future__ import annotations
 
 import argparse
+import datetime
 import subprocess
 import tempfile
 from pathlib import Path
@@ -69,8 +70,15 @@ def run_sqlcmd_deploy(arguments) -> int:
     return 0
 
 
+def default_backup_path(database: str) -> Path:
+    """~/SQLBackups/<database>_<date>.bak. The folder needs write access for the SQL Server
+    service account: icacls "%USERPROFILE%\\SQLBackups" /grant "NT Service\\MSSQLSERVER:(OI)(CI)M"."""
+    return Path.home() / "SQLBackups" / f"{database}_{datetime.date.today():%Y%m%d}.bak"
+
+
 def run_backup(arguments) -> int:
-    target = Path(arguments.file).resolve()
+    target = Path(arguments.file).resolve() if arguments.file else default_backup_path(arguments.source_database)
+    target.parent.mkdir(parents=True, exist_ok=True)
     with pyodbc.connect(build_connection_string(arguments.server, "master"), autocommit=True) as connection:
         cursor = connection.cursor()
         cursor.execute(
@@ -156,7 +164,7 @@ def main() -> int:
     parser.add_argument("--database", default=LIVE_DATABASE_NAME, help="database to build or restore into")
     parser.add_argument("--reference", default=LIVE_DATABASE_NAME, help="database 'compare' checks against")
     parser.add_argument("--source-database", default=LIVE_DATABASE_NAME, help="database 'backup' reads")
-    parser.add_argument("--file", help=".bak path for backup / restore")
+    parser.add_argument("--file", help=".bak path (backup default: ~/SQLBackups/<database>_<date>.bak)")
     parser.add_argument("--replace", action="store_true", help="allow dropping an existing target database")
     arguments = parser.parse_args()
 
