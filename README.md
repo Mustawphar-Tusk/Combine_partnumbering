@@ -51,14 +51,23 @@ Every Dean, CPQ and Fybroc audit is listed in [scripts/README.md](scripts/README
 
 The data is **not** in the repository. There are two ways to get a working database:
 
-1. **Restore a backup** of `PumpConfiguratorDB` (fastest; ask the project owner for the `.bak`).
-2. **Rebuild from source:**
-   1. Schema: run `sql/00_Deploy_All.sql` in SQLCMD mode from `sql/`
-      (`sqlcmd -S localhost -E -i 00_Deploy_All.sql`). **It drops and recreates
-      `PumpConfiguratorDB`.** The order was verified on 2026-08-27 by building a scratch
-      database whose schema matched the live one exactly.
-   2. Data: run the loaders in the order given in [scripts/README.md](scripts/README.md)
-      (section 2 for Dean, section 3 for Fybroc). The loaders read `workbooks/`.
+Use `scripts/install_database.py` (tested on a scratch database on 2026-08-27):
+
+1. **Copy everything (schema + data), recommended.** On the source machine:
+   `uv run python scripts/install_database.py backup --file <path>.bak`
+   (the SQL Server service account must be able to write to the folder). Copy the `.bak`
+   to the new server, then:
+   `uv run python scripts/install_database.py restore --file <path>.bak --database PumpConfiguratorDB`
+   Check with `compare` (see the script header). A restore to a test database matched the
+   live database on all 93 tables, all 64 procedures/views/functions and every row count.
+2. **Empty schema only:** `uv run python scripts/install_database.py schema --database <name>`
+   builds the schema from `sql/` and seeds the two families, price books and quote templates
+   (`sql/05`). A scratch build matched the live schema exactly. It **drops** an existing
+   database of that name only with `--replace`.
+
+The data cannot be rebuilt from `workbooks/` alone: the Dean config loader needs an active
+`cfg.MetadataPublication` that the Fybroc loaders and one-off fix-ups create. The loaders in
+[scripts/README.md](scripts/README.md) are for reloading data into an existing database.
 
 ## Layout
 

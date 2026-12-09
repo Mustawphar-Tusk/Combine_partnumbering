@@ -134,6 +134,7 @@ These are read-only. They write JSON or CSV into `exports/` (gitignored).
 
 | Script | Use |
 |---|---|
+| `install_database.py` | Copy the database to another server: `backup`, `restore`, `schema` (empty), `compare` |
 | `apply_sql23_assemble.py` | Re-apply `sql/23` (the part-number assembler) after editing it |
 | `apply_price_adjustment.py` | Apply a percentage adjustment to current published prices (logged in `price.PriceAdjustment`) |
 
