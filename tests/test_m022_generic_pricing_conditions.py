@@ -1,5 +1,7 @@
 from pathlib import Path
 
+import pytest
+
 from src.compiler.pricing_metadata_compiler import compile_base_pump_pricing
 from src.pricing_engine.publisher import (
     _canonical_conditions_json,
@@ -8,8 +10,13 @@ from src.pricing_engine.publisher import (
 )
 
 ROOT = Path(__file__).resolve().parents[1]
+requires_workbooks = pytest.mark.skipif(
+    not (ROOT / "workbooks" / "Fybroc" / "Price Estimator-Fybroc.xlsm").exists(),
+    reason="source workbooks are gitignored and not present (for example on CI)",
+)
 
 
+@requires_workbooks
 def test_m022_base_pump_emits_two_generic_conditions():
     report = compile_base_pump_pricing(
         ROOT / "workbooks" / "Fybroc" / "Price Estimator-Fybroc.xlsm",

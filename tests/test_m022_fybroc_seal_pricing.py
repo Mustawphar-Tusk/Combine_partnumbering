@@ -4,6 +4,8 @@ from collections import Counter
 from functools import lru_cache
 from pathlib import Path
 
+import pytest
+
 
 from src.compiler.fybroc_seal_pricing_compiler import (
     compile_fybroc_seal_pricing,
@@ -11,6 +13,11 @@ from src.compiler.fybroc_seal_pricing_compiler import (
 
 
 ROOT = Path(__file__).resolve().parents[1]
+pytestmark = pytest.mark.skipif(
+    not (ROOT / "workbooks" / "Fybroc" / "Price Estimator-Fybroc.xlsm").exists()
+    or not (ROOT / "workbooks" / "Fybroc" / "Nomenclature_V6.xlsm").exists(),
+    reason="source workbooks are gitignored and not present (for example on CI)",
+)
 
 
 @lru_cache(maxsize=1)

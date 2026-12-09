@@ -26,6 +26,10 @@ from src.pricing_engine.non_blocking import (
 
 
 ROOT = Path(__file__).resolve().parents[1]
+requires_workbooks = pytest.mark.skipif(
+    not (ROOT / "workbooks" / "Fybroc" / "Price Estimator-Fybroc.xlsm").exists(),
+    reason="source workbooks are gitignored and not present (for example on CI)",
+)
 
 
 class FakePricingRepository:
@@ -100,6 +104,7 @@ def make_rule(
     )
 
 
+@requires_workbooks
 def test_m021_compiler_baseline() -> None:
     report = compile_base_pump_pricing(
         ROOT
