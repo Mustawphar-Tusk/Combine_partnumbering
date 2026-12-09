@@ -1029,27 +1029,27 @@ F140	Fybroc metadata corrections	COMPLETE (exited 2026-08-28)
 F150	SQL Fybroc identifier	COMPLETE — SQL-authoritative PN/SKU, python parity 44/44
 F160	Fybroc Excel Oracle	COMPLETE — fybroc_oracle_compare.py 6/6 (Excel==API)
 F170	Fybroc exhaustive regression	COMPLETE — gate ALL CORRECTIONS INTACT + 10-series batch 0 errors
-F180	Fybroc signoff	SIGNOFF PREPARED — awaiting engineering signature (CURRENT)
+F180	Fybroc signoff	SIGNOFF PREPARED — awaiting engineering signature. The signoff document is stale: it names pricing version FYBROC-REV04-MERGE-20260914-V1; the current Fybroc version is FYBROC-REV04-MERGE-20260826-V4 (id 11, 75,023 rules). Refresh it before it is signed. (docs/evidence/F180/FYBROC_SIGNOFF.md)
 D100	Dean source reconciliation	COMPLETE — 5 workbooks classified; PumpConfiguration_Logic authority (docs/evidence/D100/DEAN_D100_EXIT.md)
 D110	Dean configuration completion	COMPLETE — model published to SQL (family 1), audit 45/45, Fybroc gate intact (docs/evidence/D110/DEAN_D110_EXIT.md)
-D120	Dean pricing/adders	COMPLETE — Dean Pricing Matrix published to SQL (DEAN_STANDARD, 9874 rules), pricing audit 22/22, Fybroc gate intact (docs/evidence/D120/DEAN_D120_EXIT.md)
+D120	Dean pricing/adders	COMPLETE — Dean Pricing Matrix re-extracted per engineering pricing guidance (v1.37): DEAN_STANDARD version DEAN-MATRIX-20260826-V2 (32,586 rules), audit_dean_pricing 37/0, Fybroc gate intact. Open pricing items for engineering are listed in Section 12A. (docs/evidence/D120/DEAN_D120_EXIT.md, docs/evidence/D120/DEAN_PRICING_GUIDANCE_EXIT.md)
 D130	SQL Dean identifier	COMPLETE — SQL generates the Dean Part Number (additive @FamilyCode='DEAN' branch in cfg.usp_AssembleConfiguredProduct); A#->D# + segment codes loaded family-scoped (204 model refs + 428,742 seg rows), identifier audit 8/8, pricing 22/22, config 29/29, Fybroc gate 7/7 intact. Seal excluded (external accdb); some models blocked by external STD Standard Confs accdb (disclosed). (docs/evidence/D130/DEAN_D130_EXIT.md)
 D140	Dean Excel Oracle	COMPLETE (2026-08-26) — Re-based onto the NEW authority PumpConfiguration_Logic_0.1.xlsm (supersedes prior Dean numbering/config sources). Identifier numbering re-loaded (206 model refs + 106,892 seg rows in one DEAN batch; old 428,742-row batch removed) and resolver re-based (new field orders, table-backed flush + motor-frame, unbuilt-segment placeholders). Excel COM numbering-table oracle proves SQL/API codes == workbook live codes (dean_oracle_compare 15/15 seg matched, 0 failed). identifier 8/8, config 28/28, pricing 22/22, Fybroc gate ALL CORRECTIONS INTACT 7/7, Fybroc rows unchanged (isolation). Disclosed gaps: seal omitted-not-discarded + 519 skipped seal codependencies (A1); external Standard Confs STD gap (A2); Cooling/Barrier un-built + Motor main code inert (F1/F2/F3). (docs/evidence/D140/DEAN_D140_EXIT.md)
 D145	Dean UI selection-hierarchy rearrangement	COMPLETE — presentation-only; authoritative Dean Data Sheet Rev 2 order + 10-group render via additive field_groups; C/F for unbuilt authoritative fields; bundle-excluded components omitted; identity fields owned by Series/Size selectors; Fybroc flat/byte-unchanged; PN/parity unchanged. Milestone audit scripts/audit_dean_ui_rearrange.py 40/40; Fybroc gate ALL CORRECTIONS INTACT 9/9; Dean baselines unchanged (48063/256/206/37). (docs/evidence/D145/DEAN_D145_UI_REARRANGE_EXIT.md)
 D155	Dean Codependencies Certification	COMPLETE (2026-08-26) — PCL v0.1 Codependencies sheet (B1:BA171, 775 tuples) certified enforced: 256 non-seal tuples (251 two-leg + 5 three-leg) in cfg.FeasibleConstraint, matches the authoritative workbook exactly; 519 seal tuples deferred (A1 seal-vocab crosswalk, engineering-blocked, disclosed); fail-closed + no dead ends; FYBROC 4487 unchanged. New re-runnable audit scripts/audit_dean_codependencies.py 13/0 (expectations derived from re-parsing the workbook); audit_dean_config 28/0; Fybroc gate ALL CORRECTIONS INTACT 9/9. Verify-only (no data/schema/code change). (docs/evidence/D155/DEAN_D155_CODEPENDENCIES_EXIT.md)
-D150	Dean exhaustive regression	NOT STARTED
-D160	Dean signoff	NOT STARTED
-U100	canonical product model	PARTIAL — needs re-verification
-U110	unified configuration dictionary	PARTIAL — needs re-verification
-U120	FastAPI V2	OPERATIONAL (V2 endpoints live)
-U130	reusable BOM	NEEDS RE-VERIFICATION
-U140	quote engine	NEEDS RE-VERIFICATION
-U150	Excel V2	NEEDS RE-VERIFICATION
-U160	React UI	NOT BUILT (HTML configurator serves as UI)
-U170	security/audit	NOT COMPLETE (no Entra auth yet)
-T100	CI/CD	PARTIAL (CI runs: uv sync, pytest, non-empty SQL check, import check; does NOT run run_all_fybroc_audits — see T105.3)
-T105	UAT-readiness hardening	NOT STARTED (6 items: auth-bypass guard, schema migrations, CI audit gate, secrets, promotion/rollback runbook, adjustment-reapply policy)
-T110	Azure TEST	NOT STARTED (preview env on Render/Vercel/ngrok instead)
+D150	Dean exhaustive regression	NOT STARTED — next permitted Dean milestone; needs an explicit go-ahead. (The register notes an earlier 'Complete' was over-reported.)
+D160	Dean signoff	NOT STARTED — follows D150.
+U100	canonical product model	COMPLETE as designed (docs/evidence/U100/CANONICAL_PRODUCT_MODEL.md) — RE-VERIFY against the current Dean PN (7 groups, 4-char motor code, seal slot, custom segment codes).
+U110	unified configuration dictionary	COMPLETE per the register — RE-VERIFY the dictionary against the Dean changes since it was written (docs/evidence/U110/).
+U120	FastAPI V2	OPERATIONAL — V2 endpoints live, including accounts, quotes, engineering review, orders, customization, custom codes and Dean seal reference. docs/api/V2-API-Contract.md is stale (v2.1, 2026-08-25) and must be refreshed.
+U130	reusable BOM	COMPLETE for the engine (docs/evidence/U130/FYBROC_U130_EXIT.md; BOM audit is in the Fybroc gate). The full physical parts breakdown is deferred. Dean BOM has no separate evidence.
+U140	quote engine	COMPLETE for the engine (docs/evidence/U140/FYBROC_U140_EXIT.md; audit_quote_engine 22/22). RE-VERIFY Dean line pricing now that Dean Matrix V2 is published.
+U150	Excel V2	COMPLETE per the register (docs/evidence/U150/) — not re-verified in this update.
+U160	React UI	PARTIAL — React SPA built and served at /app (CPQ Phase C, U1–U4 and Adjustments A1–A7, 11 pages). Remaining: SPA U5 (retire the legacy /ui, accessibility, concurrency, regression).
+U170	security/audit	PARTIAL — role model, audit log and dev identities exist. Real Entra ID token validation is NOT implemented (src/api/auth.py _validate_entra_token returns HTTP 501). Planned in SPA U5 and T105.1.
+T100	CI/CD	COMPLETE — GitHub Actions CI runs uv sync --locked, pytest (94 pass; 14 tests that need the gitignored workbooks skip on CI) and scripts/verify_project_ci_checks.py. Green on main in both GitHub repositories. It does NOT run run_all_fybroc_audits (T105.3).
+T105	UAT-readiness hardening	PARTIAL — T105.2 partly addressed (sql/00_Deploy_All.sql + scripts/install_database.py backup/restore/schema/compare, verified on a scratch database; no versioned migrator). T105.1, .3, .4, .5, .6 NOT STARTED. Note T105.1 gap: auth.py treats an unset APP_ENVIRONMENT as 'development' (fail-open).
+T110	Azure TEST	NOT STARTED — a stand-in preview exists on Render + Vercel + ngrok (external_testing/); it depends on a developer PC being up and runs the legacy UI.
 T120	Telford UAT	NOT STARTED
 T130	Indianapolis UAT	NOT STARTED
 T140	cross-family UAT	NOT STARTED
@@ -1069,34 +1069,109 @@ P190	closeout	PENDING
 # 12. Current Project Checkpoint
 
 MASTER ROADMAP
-Version:            1.37
+Version:            1.38
 
-Current Phase:      D — Dean Completion
-Current Milestone:  D110 PN DROP Additional Options + Testing/Documentation
-                    COMPLETE (engineering decision; Dean PN 9->7 groups). D110
-                    segment PN NEAREST-COMBO SNAP COMPLETE (wet-end/power-
-                    frame/baseplate '????' fix; PN always buildable). D110
-                    BASEPLATE allowed-combination ENFORCEMENT COMPLETE (1153
-                    combos enforced as allow-list). D110 BASEPLATE+COUPLING
-                    always-applicable (display + STD seed) COMPLETE (option A +
-                    Coupling; only MOTOR stays bundle-gated).
-                    D110 FLUSH PLAN configurable options + 185-combination
-                    enforcement COMPLETE (option A, 5 fields, Custom->C/F).
-                    D110 STD-CONSISTENCY fix COMPLETE (Dean sheet-STD never
-                    pruned by a constraint; 206/206). D110 config FIELD-ACCURACY
-                    AUDIT + Custom->C/F relabel COMPLETE. D110 config RE-EXTRACT
-                    CERTIFICATION COMPLETE (verify-only).
-                    D155 (Dean Codependencies Certification) COMPLETE
-                    (verify-only). D145 (Dean UI Selection-Hierarchy
-                    Rearrangement) COMPLETE. D140 (Dean Excel Oracle) COMPLETE.
-                    Next permitted: D150 (Exhaustive Dean Regression) — do NOT
-                    start without explicit go-ahead.
-                    (v1.15 is a Fybroc constraint-authority maintenance change,
-                    not a Dean milestone advance — see CHANGE v1.15.)
-Status:             D100 + D110 + D120 + D130 + D140 + D145 + D155 complete
-                    (2026-08-26). F180 signoff remains prepared, awaiting
-                    engineering signature (parallel; Dean is net-new work that
-                    does not modify frozen Fybroc data).
+Current Phase:      D — Dean Completion (Fybroc frozen; CPQ SPA built in parallel)
+Current Milestone:  No milestone is mid-flight. Dean maintenance work (pricing
+                    per engineering guidance, seal configuration, motor
+                    numbering and price, custom-spec revision) and the CPQ SPA
+                    (Phase C, U1–U4, Adjustments A1–A7) are COMPLETE and
+                    pushed. Next permitted milestone: D150 (Exhaustive Dean
+                    Regression) — do NOT start without an explicit go-ahead.
+Status:             D100 + D110 + D120 + D130 + D140 + D145 + D155 complete.
+                    F180 signoff is prepared and awaits engineering signature.
+                    Everything completed, parked and remaining is listed in
+                    Section 12A so a new team member can pick up the work.
+                    (Earlier checkpoint detail is preserved in the CHANGE
+                    entries below.)
+
+## 12A. Team handoff: completed, in progress, remaining
+
+Written for a new team member. Keep it current: when a milestone exits, move its row
+from "Remaining" to "Completed" and bump the version in Section 12.
+
+### How to get running
+
+Follow [SETUP.md](../SETUP.md) (short) or docs/Pump_Configurator_Project_Guide.pdf (full,
+with the daily Git + uv workflow). In short: clone from Git, `uv sync --locked`, restore the
+database from the owner's `.bak` with `scripts/install_database.py restore`, create `.env`,
+`npm run build` in `spa/`, start the API. Git does not contain `workbooks/`, the `.bak` or
+`.env`; the project owner supplies the first two.
+
+### A. Completed
+
+| Area | What is done | Evidence |
+|---|---|---|
+| Platform foundation | M001–M024.2: repository and database, workbook discovery, configuration compiler, identifier architecture, SQL staging, runtime engine, publication, constraints, closed FastAPI service, shared versioned pricing, uv migration, architecture baseline | docs/progress/MilestoneRegister.md |
+| Fybroc | F100–F170 complete (config, constraints, SQL-authoritative PN/SKU, Excel oracle, exhaustive regression). Pricing re-done from Rev0.4 for 1500 and 5500: current version FYBROC-REV04-MERGE-20260826-V4 (75,023 rules). Gate: 9 audits, "ALL CORRECTIONS INTACT" | docs/evidence/REV04_PRICING/, scripts/run_all_fybroc_audits.py |
+| Dean configuration and numbering | D100–D155: sources reconciled, 206 models, options and STD, codependencies (256 non-seal tuples enforced), SQL-authoritative PN (7 groups), Excel oracle, UI hierarchy | docs/evidence/D100 … D155 |
+| Dean pricing | Dean Pricing Matrix per engineering guidance: DEAN-MATRIX-20260826-V2 (32,586 rules). audit_dean_pricing 37/0 checks every Matrix cell against the database and the API | docs/evidence/D120/DEAN_PRICING_GUIDANCE_EXIT.md |
+| Dean seal and motor | Seal configuration (cfg.DeanSealSpec, 315,196 rows, seal code in the PN, audit_dean_seal 115/0). Motor numbering (34,084 combinations) and motor price (491 numeric, 33,593 C/F), audit 27/0 | docs/evidence/DEAN_SEAL/, docs/evidence/DEAN_MOTOR/ |
+| Dean custom specs | C/F options on 39 groupings, custom-spec lifecycle, seal reference table, governed custom segment codes | docs/evidence/DEAN_REVISION/, docs/evidence/CPQ_ADJUSTMENTS/ |
+| CPQ SPA (React, /app) | Phase C quotes UI; U1 accounts, distributor onboarding, loyalty tiers, brand-site routing; U2 configurator and quote workspace with server-owned loyalty math; U3 engineering review queue; Adjustments A1–A7 and A4 (editable lines, customizations, completion gate, order confirmation and PDF, custom codes); U4 engineer-authored quotes with contact and ship-to | docs/evidence/CPQ_U1 … CPQ_U4, CPQ_ADJUSTMENTS, PHASE_C |
+| Engineering hygiene | Share-ready cleanup; 97 scripts renamed to readable names with a uniform header (rename-only, proven equivalent); install tooling (scripts/install_database.py: backup, restore, schema, compare); SETUP.md and the project guide PDF; GitHub CI fixed and green; `main` is the default branch on both GitHub repositories | docs/RETIRED_SCRIPTS.md, scripts/README.md, SETUP.md |
+
+### B. In progress / parked, ready on an explicit go-ahead
+
+Nothing is mid-flight. These are prepared and waiting on a decision:
+
+| Item | State | Waiting on |
+|---|---|---|
+| F180 Fybroc signoff | Document prepared; stale against current pricing | Refresh the document, then engineering signature |
+| D150 Dean exhaustive regression | Not started; this is the next permitted milestone | Owner go-ahead |
+| Seal codependency enforcement and seal numbering width | 519 seal tuples are not enforced; the 4-leg Seal x Gland x Flush x Barrier rule is not enforced | Engineering seal-vocabulary crosswalk (A1) |
+| CPQ SPA U5 | Not started | Owner go-ahead (real Entra validation, hardening, cutover from legacy /ui) |
+
+### C. Remaining work, in a suggested order
+
+| # | Item | Type | Blocked by | Done when |
+|---|---|---|---|---|
+| 1 | Refresh the F180 signoff document and obtain the signature | Dev + engineering | Signature | Signed document names the current pricing version |
+| 2 | D150 Dean exhaustive regression | Dev | Go-ahead | Gate ALL CORRECTIONS INTACT plus a Dean batch with 0 errors, evidence doc written |
+| 3 | D160 Dean signoff and freeze | Dev + engineering | D150 | Signed document |
+| 4 | Engineering answers for Dean (docs/evidence/DEAN_ENGINEERING_QUESTIONS.md): A1 seal vocabulary crosswalk, A2 Standard Confs, C1–C3 motor frame / motor options / motor and seal C/F, D1 RTA3146 price, D2 baseplate keying, E1 two models without A#/D#, F1 Cooling Plan numbering, F2 Barrier Plan numbering, F3 motor main code (partly superseded by Motor Numbering.xlsm; confirm) | Engineering input | Engineering | Each item marked RESOLVED with the decision and date |
+| 5 | Dean pricing open items: Bearing Frame Cooling "Steel Tube" has 165 sheet prices but the guidance says priceless; Flange "125# Flat" and Casing Material "(20) Cast Iron" are not in the Matrix; Matrix options the configurator cannot select (Aux Nameplate "Required", Casing Taps "NPT Suction", Impeller Material "(41)"); 8 Matrix duplicate keys that disagree (PH2140 405TS, PH2180 364T/365T/364TS/365TS couplings, DeanLine Support Base 188 vs 305, RTA3146 Formed 326TS 2,209 vs 1,878); "Pump Only" still prices baseplate and coupling | Engineering input | Engineering | Decisions recorded, compiler and profile updated, new price version published |
+| 6 | Seal codependency enforcement and seal numbering | Dev | Item 4 (A1) | 519 seal tuples enforced, audits green |
+| 7 | CPQ SPA U5: real Entra ID token validation, accessibility, concurrency and regression tests, cutover that retires legacy /ui | Dev | Go-ahead | U170 complete, legacy UI retired |
+| 8 | Re-verify the U-phase: U100, U110, U130, U140, U150 against current Dean behavior; refresh docs/api/V2-API-Contract.md (it predates the quote, account, review, order and custom-code endpoints) | Dev | None | Evidence docs updated, contract matches the live API |
+| 9 | T105 UAT-readiness: .1 make the dev auth bypass fail-closed (an unset APP_ENVIRONMENT must NOT mean development), .2 a versioned schema migrator, .3 run the audit gate in CI, .4 secrets in Key Vault, .5 promotion and rollback runbook, .6 price-adjustment reapply policy | Dev + ops | None | Exit gate in the T105 section above |
+| 10 | T110 Azure TEST, then T120 Telford UAT, T130 Indianapolis UAT, T140 cross-family UAT, T150 corrections | Ops + business | Items 7 and 9 | Signed UAT results |
+| 11 | P100–P190: performance, recovery, monitoring, security review, production infrastructure, production publication, cutover, training, stabilization, closeout | Ops | UAT | Section 14 completion definition |
+| 12 | Housekeeping: reconcile docs/progress/MilestoneRegister.md with this table (its Phase U and Phase T tables say Complete or Ready where the evidence says partial); explain the missing sql/38; refresh docs/RESUME_POINT.md (it is stale); correct "about 800 MB" to about 400 MB for the backup in SETUP.md and the PDF; fast-forward the local `main` branch on any clone that still points at the old commit | Dev | None | Documents agree with the code |
+
+### D. Working rules for everyone
+
+1. **uv only.** Run Python with `uv run`; add packages with `uv add`; never `pip install`. Use `npm` only in `spa/`.
+2. **Milestone exit audit before moving on.** A milestone is not complete, and the next must not start, until: (1) deliverables are listed with checkable success conditions; (2) a re-runnable milestone audit exits non-zero on any failure; (3) `uv run python scripts/run_all_fybroc_audits.py` prints "ALL CORRECTIONS INTACT" (about 25 minutes; port 8080 must be free); (4) isolation counts of the other family's tables are shown before and after; (5) build and tests pass and temporary files are removed; (6) an evidence doc is written in docs/evidence/<MILESTONE>/; (7) this roadmap (version and CHANGE note) and the register are updated; (8) the work is committed and pushed; (9) PASS or FAIL is stated per criterion, and the next milestone waits for a go-ahead.
+3. **Small changes stay small.** A one-function or config fix gets a targeted check (the one audit that covers it), a focused commit and no ceremony. A milestone, a schema or loader change, anything that republishes data, or anything crossing the Dean/Fybroc boundary gets the full exit audit.
+4. **Corrections are permanent.** Never weaken a prior correction to make new work pass. A regression in the Fybroc gate blocks the work.
+5. **Fybroc is frozen** except by explicit owner instruction. Dean changes must be additive and family-scoped.
+6. **Scripts** follow one pattern: file name `<verb>_<family>_<subject>.py`, a header docstring (Purpose, Source / inputs, Outputs / side effects, Run, Exit code), descriptive names, no milestone codes in new names.
+7. **Git.** Branch from `main`, commit small, run `uv run pytest` first, never commit `.env`, workbooks or `.bak` files, and ask before pushing. CI must be green.
+8. **Say what could not be verified.** A command that exits 0 is not proof; read the result line, and list gaps plainly in the evidence doc.
+
+### E. Where things live
+
+| Need | Go to |
+|---|---|
+| Set up a machine | SETUP.md, docs/Pump_Configurator_Project_Guide.pdf |
+| Every script, loader and audit | scripts/README.md |
+| Per-milestone status | docs/progress/MilestoneRegister.md |
+| Evidence for each milestone | docs/evidence/ |
+| Open engineering questions | docs/evidence/DEAN_ENGINEERING_QUESTIONS.md |
+| Database tables | docs/database_architecture.md |
+| Retired scripts and how to restore them | docs/RETIRED_SCRIPTS.md |
+
+
+CHANGE (v1.38): Roadmap brought up to date for team handoff (docs only; no code,
+data or schema change). Section 11 rows corrected to match the evidence: F180 (signoff
+document stale vs pricing V4), D120 (V2, 32,586 rules), D150/D160, U100–U170 (U160 is
+PARTIAL: SPA built, U5 open; U170 is PARTIAL: Entra validation returns 501), T100 (CI
+green after the test-skip and verify_project_ci_checks.py fixes), T105 (partial: install
+tooling, fail-open auth default found) and T110. Section 12 checkpoint rewritten and the new
+Section 12A lists what is completed, parked, remaining (12 ordered items), the working rules
+and where things live. Known disagreement left for the team to reconcile (12A item 12):
+docs/progress/MilestoneRegister.md still shows Phase U as Complete and Phase T as Ready.
 
 CHANGE (v1.37): DEAN pricing per engineering pricing guidance (Dean maintenance,
 owner instruction; not a milestone advance). Dean Pricing Matrix 'Std Options',
