@@ -1045,11 +1045,11 @@ U120	FastAPI V2	OPERATIONAL — V2 endpoints live, including accounts, quotes, e
 U130	reusable BOM	COMPLETE for the engine (docs/evidence/U130/FYBROC_U130_EXIT.md; BOM audit is in the Fybroc gate). The full physical parts breakdown is deferred. Dean BOM has no separate evidence.
 U140	quote engine	COMPLETE for the engine (docs/evidence/U140/FYBROC_U140_EXIT.md; audit_quote_engine 22/22). RE-VERIFY Dean line pricing now that Dean Matrix V2 is published.
 U150	Excel V2	COMPLETE per the register (docs/evidence/U150/) — not re-verified in this update.
-U160	React UI	PARTIAL — React SPA built and served at /app (CPQ Phase C, U1–U4 and Adjustments A1–A7, 11 pages). Remaining: SPA U5 (retire the legacy /ui, accessibility, concurrency, regression).
+U160	React UI	IN PROGRESS — React SPA built and served at /app (CPQ Phase C, U1–U4 and Adjustments A1–A7, 11 pages). New features were added to improve the CPQ; overall functionality is NOT complete (owner). Remaining: the owner-defined feature scope, SPA U5 (retire the legacy /ui, accessibility, concurrency, regression). See Section 12A part B.
 U170	security/audit	PARTIAL — role model, audit log and dev identities exist. Real Entra ID token validation is NOT implemented (src/api/auth.py _validate_entra_token returns HTTP 501). Planned in SPA U5 and T105.1.
 T100	CI/CD	COMPLETE — GitHub Actions CI runs uv sync --locked, pytest (94 pass; 14 tests that need the gitignored workbooks skip on CI) and scripts/verify_project_ci_checks.py. Green on main in both GitHub repositories. It does NOT run run_all_fybroc_audits (T105.3).
 T105	UAT-readiness hardening	PARTIAL — T105.2 partly addressed (sql/00_Deploy_All.sql + scripts/install_database.py backup/restore/schema/compare, verified on a scratch database; no versioned migrator). T105.1, .3, .4, .5, .6 NOT STARTED. Note T105.1 gap: auth.py treats an unset APP_ENVIRONMENT as 'development' (fail-open).
-T110	Azure TEST	NOT STARTED — a stand-in preview exists on Render + Vercel + ngrok (external_testing/); it depends on a developer PC being up and runs the legacy UI.
+T110	Azure TEST	NOT STARTED — target is Azure Container Apps; the pathway is defined in Section 12B. A stand-in preview exists on Render + Vercel + ngrok (external_testing/); it depends on a developer PC being up and runs the legacy UI.
 T120	Telford UAT	NOT STARTED
 T130	Indianapolis UAT	NOT STARTED
 T140	cross-family UAT	NOT STARTED
@@ -1069,15 +1069,19 @@ P190	closeout	PENDING
 # 12. Current Project Checkpoint
 
 MASTER ROADMAP
-Version:            1.38
+Version:            1.39
 
 Current Phase:      D — Dean Completion (Fybroc frozen; CPQ SPA built in parallel)
-Current Milestone:  No milestone is mid-flight. Dean maintenance work (pricing
-                    per engineering guidance, seal configuration, motor
-                    numbering and price, custom-spec revision) and the CPQ SPA
-                    (Phase C, U1–U4, Adjustments A1–A7) are COMPLETE and
-                    pushed. Next permitted milestone: D150 (Exhaustive Dean
-                    Regression) — do NOT start without an explicit go-ahead.
+Current Milestone:  CPQ SPA improvement work is IN PROGRESS: new features
+                    were implemented to improve how the CPQ works, and the
+                    overall CPQ functionality is NOT complete yet (Section 12A,
+                    part B). Pricing for Dean and Fybroc is implemented from
+                    all engineering pricing documentation, and the part-number
+                    codes for pump groupings and their spec values are correct
+                    (owner-confirmed). Next permitted Dean milestone: D150
+                    (Exhaustive Dean Regression) — do NOT start without an
+                    explicit go-ahead. The Azure Container Apps deployment
+                    pathway is defined in Section 12B.
 Status:             D100 + D110 + D120 + D130 + D140 + D145 + D155 complete.
                     F180 signoff is prepared and awaits engineering signature.
                     Everything completed, parked and remaining is listed in
@@ -1105,22 +1109,41 @@ database from the owner's `.bak` with `scripts/install_database.py restore`, cre
 | Platform foundation | M001–M024.2: repository and database, workbook discovery, configuration compiler, identifier architecture, SQL staging, runtime engine, publication, constraints, closed FastAPI service, shared versioned pricing, uv migration, architecture baseline | docs/progress/MilestoneRegister.md |
 | Fybroc | F100–F170 complete (config, constraints, SQL-authoritative PN/SKU, Excel oracle, exhaustive regression). Pricing re-done from Rev0.4 for 1500 and 5500: current version FYBROC-REV04-MERGE-20260826-V4 (75,023 rules). Gate: 9 audits, "ALL CORRECTIONS INTACT" | docs/evidence/REV04_PRICING/, scripts/run_all_fybroc_audits.py |
 | Dean configuration and numbering | D100–D155: sources reconciled, 206 models, options and STD, codependencies (256 non-seal tuples enforced), SQL-authoritative PN (7 groups), Excel oracle, UI hierarchy | docs/evidence/D100 … D155 |
-| Dean pricing | Dean Pricing Matrix per engineering guidance: DEAN-MATRIX-20260826-V2 (32,586 rules). audit_dean_pricing 37/0 checks every Matrix cell against the database and the API | docs/evidence/D120/DEAN_PRICING_GUIDANCE_EXIT.md |
+| Pricing (Dean and Fybroc) | Pricing is implemented for both families from all the pricing documentation provided by engineering. Dean: Pricing Matrix per engineering guidance, DEAN-MATRIX-20260826-V2 (32,586 rules), audit_dean_pricing 37/0 checks every Matrix cell against the database and the API. Fybroc: Rev0.4 1500 and 5500 pricing, FYBROC-REV04-MERGE-20260826-V4 (75,023 rules), audit_fybroc_pricing 11,103/0 and audit_fybroc_5500_pricing 78,153/0. Open engineering questions about individual price cells are in part C, item 5 | docs/evidence/D120/DEAN_PRICING_GUIDANCE_EXIT.md, docs/evidence/REV04_PRICING/ |
+| Part-number codes | Owner-confirmed: every field shows the correct code (the segment codes inside the part number) for its pump grouping and for the associated spec value. Backed by the identifier audits (F150 Python/SQL parity 44/44, dean_oracle_compare 15/15 segments matched, audit_dean_wet_end_resolve 32/0, audit_dean_baseplate_combos 23/0). Documented exceptions, not defects in the build: the Cooling Plan and Barrier Plan numbering tables are empty in the engineering workbook (F1, F2) so those segments stay placeholders; the seal segment position and width await owner confirmation; 21 large motor frames have no combination and resolve to 0000 | docs/evidence/D140/, docs/evidence/DEAN_SEAL/, docs/evidence/DEAN_MOTOR/ |
 | Dean seal and motor | Seal configuration (cfg.DeanSealSpec, 315,196 rows, seal code in the PN, audit_dean_seal 115/0). Motor numbering (34,084 combinations) and motor price (491 numeric, 33,593 C/F), audit 27/0 | docs/evidence/DEAN_SEAL/, docs/evidence/DEAN_MOTOR/ |
 | Dean custom specs | C/F options on 39 groupings, custom-spec lifecycle, seal reference table, governed custom segment codes | docs/evidence/DEAN_REVISION/, docs/evidence/CPQ_ADJUSTMENTS/ |
-| CPQ SPA (React, /app) | Phase C quotes UI; U1 accounts, distributor onboarding, loyalty tiers, brand-site routing; U2 configurator and quote workspace with server-owned loyalty math; U3 engineering review queue; Adjustments A1–A7 and A4 (editable lines, customizations, completion gate, order confirmation and PDF, custom codes); U4 engineer-authored quotes with contact and ship-to | docs/evidence/CPQ_U1 … CPQ_U4, CPQ_ADJUSTMENTS, PHASE_C |
+| CPQ SPA, parts built so far (React, /app) | Phase C quotes UI; U1 accounts, distributor onboarding, loyalty tiers, brand-site routing; U2 configurator and quote workspace with server-owned loyalty math; U3 engineering review queue; Adjustments A1–A7 and A4 (editable lines, customizations, completion gate, order confirmation and PDF, custom codes); U4 engineer-authored quotes with contact and ship-to. These pieces pass their audits, but the CPQ as a whole is NOT complete (see part B) | docs/evidence/CPQ_U1 … CPQ_U4, CPQ_ADJUSTMENTS, PHASE_C |
 | Engineering hygiene | Share-ready cleanup; 97 scripts renamed to readable names with a uniform header (rename-only, proven equivalent); install tooling (scripts/install_database.py: backup, restore, schema, compare); SETUP.md and the project guide PDF; GitHub CI fixed and green; `main` is the default branch on both GitHub repositories | docs/RETIRED_SCRIPTS.md, scripts/README.md, SETUP.md |
 
-### B. In progress / parked, ready on an explicit go-ahead
+### B. In progress
 
-Nothing is mid-flight. These are prepared and waiting on a decision:
+**CPQ SPA improvement (in progress, not complete).** New features were implemented to improve
+how the CPQ works. The overall CPQ functionality is not finished. Built and audited so far:
+accounts and distributor onboarding, loyalty pricing, the configurator and quote workspace,
+the engineering review queue, editable quote lines and customizations, order confirmation with
+PDF, governed custom segment codes, and engineer-authored quotes (see part A). What is known to
+be missing or limited:
+
+| Gap | Detail |
+|---|---|
+| SPA U5 | Real Entra ID sign-in (today only dev identities work), accessibility, concurrency and regression tests, and the cutover that retires the legacy `/ui` |
+| Routing | A quote that mixes Dean and Fybroc lines becomes a routing exception; cross-team reassignment is not enabled |
+| Pricing scope | Freight and tax are outside the loyalty-discount base; engineer-authored quotes get 0% loyalty; Dean line pricing needs re-verification now that Dean Matrix V2 is published |
+| Custom codes | The BASEPLATE_OPTIONS custom-code space is full (ZZ), so minting fails closed |
+| Remaining scope | The owner has said the CPQ is not complete. The remaining feature list must be written down by the owner and added here as milestones (suggested ids: SPA U5, then U6 onward) |
+
+Run the SPA locally with `npm install` and `npm run build` in `spa/`; the API serves it at `/app`.
+Its design notes are in docs/design/CPQ_SPA_BASELINE_AND_GAP.md (section 6 is the live phase plan).
+
+**Parked, ready on an explicit go-ahead.** These are prepared and waiting on a decision:
 
 | Item | State | Waiting on |
 |---|---|---|
 | F180 Fybroc signoff | Document prepared; stale against current pricing | Refresh the document, then engineering signature |
-| D150 Dean exhaustive regression | Not started; this is the next permitted milestone | Owner go-ahead |
+| D150 Dean exhaustive regression | Not started; this is the next permitted Dean milestone | Owner go-ahead |
 | Seal codependency enforcement and seal numbering width | 519 seal tuples are not enforced; the 4-leg Seal x Gland x Flush x Barrier rule is not enforced | Engineering seal-vocabulary crosswalk (A1) |
-| CPQ SPA U5 | Not started | Owner go-ahead (real Entra validation, hardening, cutover from legacy /ui) |
+| Azure Container Apps deployment | Pathway defined in Section 12B; nothing is provisioned yet | Owner decision on the database option, and the sign-in work (SPA U5 / T105.1) before any public exposure |
 
 ### C. Remaining work, in a suggested order
 
@@ -1132,10 +1155,10 @@ Nothing is mid-flight. These are prepared and waiting on a decision:
 | 4 | Engineering answers for Dean (docs/evidence/DEAN_ENGINEERING_QUESTIONS.md): A1 seal vocabulary crosswalk, A2 Standard Confs, C1–C3 motor frame / motor options / motor and seal C/F, D1 RTA3146 price, D2 baseplate keying, E1 two models without A#/D#, F1 Cooling Plan numbering, F2 Barrier Plan numbering, F3 motor main code (partly superseded by Motor Numbering.xlsm; confirm) | Engineering input | Engineering | Each item marked RESOLVED with the decision and date |
 | 5 | Dean pricing open items: Bearing Frame Cooling "Steel Tube" has 165 sheet prices but the guidance says priceless; Flange "125# Flat" and Casing Material "(20) Cast Iron" are not in the Matrix; Matrix options the configurator cannot select (Aux Nameplate "Required", Casing Taps "NPT Suction", Impeller Material "(41)"); 8 Matrix duplicate keys that disagree (PH2140 405TS, PH2180 364T/365T/364TS/365TS couplings, DeanLine Support Base 188 vs 305, RTA3146 Formed 326TS 2,209 vs 1,878); "Pump Only" still prices baseplate and coupling | Engineering input | Engineering | Decisions recorded, compiler and profile updated, new price version published |
 | 6 | Seal codependency enforcement and seal numbering | Dev | Item 4 (A1) | 519 seal tuples enforced, audits green |
-| 7 | CPQ SPA U5: real Entra ID token validation, accessibility, concurrency and regression tests, cutover that retires legacy /ui | Dev | Go-ahead | U170 complete, legacy UI retired |
+| 7 | Finish the CPQ SPA: define the remaining feature scope with the owner, then SPA U5 (real Entra ID token validation, accessibility, concurrency and regression tests, cutover that retires legacy /ui) and the gaps in part B | Dev + owner | Owner scope and go-ahead | CPQ functionality accepted by the owner, U170 complete, legacy UI retired |
 | 8 | Re-verify the U-phase: U100, U110, U130, U140, U150 against current Dean behavior; refresh docs/api/V2-API-Contract.md (it predates the quote, account, review, order and custom-code endpoints) | Dev | None | Evidence docs updated, contract matches the live API |
 | 9 | T105 UAT-readiness: .1 make the dev auth bypass fail-closed (an unset APP_ENVIRONMENT must NOT mean development), .2 a versioned schema migrator, .3 run the audit gate in CI, .4 secrets in Key Vault, .5 promotion and rollback runbook, .6 price-adjustment reapply policy | Dev + ops | None | Exit gate in the T105 section above |
-| 10 | T110 Azure TEST, then T120 Telford UAT, T130 Indianapolis UAT, T140 cross-family UAT, T150 corrections | Ops + business | Items 7 and 9 | Signed UAT results |
+| 10 | T110 Azure TEST on Azure Container Apps (pathway in Section 12B), then T120 Telford UAT, T130 Indianapolis UAT, T140 cross-family UAT, T150 corrections | Ops + business | Items 7 and 9 for anything beyond a locked-down test | Signed UAT results |
 | 11 | P100–P190: performance, recovery, monitoring, security review, production infrastructure, production publication, cutover, training, stabilization, closeout | Ops | UAT | Section 14 completion definition |
 | 12 | Housekeeping: reconcile docs/progress/MilestoneRegister.md with this table (its Phase U and Phase T tables say Complete or Ready where the evidence says partial); explain the missing sql/38; refresh docs/RESUME_POINT.md (it is stale); correct "about 800 MB" to about 400 MB for the backup in SETUP.md and the PDF; fast-forward the local `main` branch on any clone that still points at the old commit | Dev | None | Documents agree with the code |
 
@@ -1162,6 +1185,124 @@ Nothing is mid-flight. These are prepared and waiting on a decision:
 | Database tables | docs/database_architecture.md |
 | Retired scripts and how to restore them | docs/RETIRED_SCRIPTS.md |
 
+
+## 12B. Deployment pathway: Azure Container Apps
+
+Status: **DEFINED, NOT PROVISIONED.** Nothing in this section has been run on Azure; the steps
+come from the repository as it is today (Dockerfile, settings, auth) and standard Azure
+procedure. This is the planned T110 (Azure TEST) route and replaces the Render + Vercel + ngrok
+stand-in in `external_testing/`. Verify each step in a test resource group before relying on it.
+
+### Target architecture
+
+```
+ Browser ──► Azure Container Apps (FastAPI, port 8080, serves /app and /ui)
+                  │  image from Azure Container Registry
+                  │  secrets: DB password, CONFIGURATION_TOKEN_SECRET
+                  ▼
+             Azure SQL (PumpConfiguratorDB)
+```
+
+One container serves the API, the SPA at `/app` and the legacy UI at `/ui`, so there is no
+separate front-end host. Logs go to Log Analytics; Application Insights comes with P120.
+
+### What the repository already provides
+
+| Piece | State |
+|---|---|
+| Dockerfile | Exists. Python 3.14 slim image with ODBC Driver 18, installs from `requirements.txt`, listens on `$PORT` (default 8080). Built for the Render stand-in |
+| Database login | `src/api/settings.py` supports SQL authentication through `DB_USERNAME` and `DB_PASSWORD` (both or neither), plus `DB_SERVER`, `DB_DATABASE`, `DB_DRIVER`. Windows authentication (the local default) cannot be used from a container. Microsoft Entra / managed-identity database login is NOT supported yet |
+| Secrets | `CONFIGURATION_TOKEN_SECRET` (32+ characters) is required; the app refuses to start without it |
+| Data | The database is copied with a backup (see SETUP.md). Workbooks are not needed at runtime and `.dockerignore` keeps them out of the image |
+
+### Changes needed before the first deployment
+
+| # | Change | Why |
+|---|---|---|
+| 1 | Build the SPA inside the image (multi-stage: a Node stage runs `npm ci` and `npm run build`, the final stage copies `spa/dist`). Add `spa/node_modules` and `spa/dist` to `.dockerignore` | `spa/dist` is gitignored, so today's image has no `/app` |
+| 2 | Install Python packages from `uv.lock` (`uv sync --locked --no-dev`) instead of `requirements.txt`, or regenerate `requirements.txt` from the lock file and check it matches | The lock file is the source of truth; `requirements.txt` may drift |
+| 3 | Check that nothing the API reads at runtime lives in a folder `.dockerignore` excludes (`docs/`, `tests/`, `vba/`) by running the container locally against a test database | Avoids a first-boot failure in Azure |
+| 4 | Set `APP_ENVIRONMENT` explicitly. See "Sign-in" below | The login bypass depends on it |
+
+### Steps
+
+1. **Resource group and registry** (Azure CLI, placeholders in angle brackets):
+   ```powershell
+   az group create -n <rg> -l <region>
+   az acr create -g <rg> -n <acrname> --sku Basic --admin-enabled true
+   az acr build -r <acrname> -t pump-configurator:<tag> .
+   ```
+2. **Database.** Choose one, then load the data:
+   | Option | Data load | Notes |
+   |---|---|---|
+   | Azure SQL Managed Instance | Native restore of the `.bak` from Blob Storage (`RESTORE DATABASE ... FROM URL`). The `scripts/install_database.py` backup is the same file | Closest to the SQL Server 2025 source and the path proven in this project; costs more |
+   | Azure SQL Database | A BACPAC export/import, or `sql/00_Deploy_All.sql` plus a data copy. A `.bak` cannot be restored here | Cheaper; compatibility with the schema (compatibility level, `READ_COMMITTED_SNAPSHOT`) has NOT been tested |
+
+   Create a least-privilege SQL login for the app (read, write and EXECUTE on schema `cfg`, as in
+   `external_testing/DEPLOYMENT.md` Part A). Do not use an admin login.
+3. **Container Apps environment and app:**
+   ```powershell
+   az containerapp env create -g <rg> -n <env> -l <region>
+   az containerapp create -g <rg> -n pump-configurator-api --environment <env> `
+       --image <acrname>.azurecr.io/pump-configurator:<tag> `
+       --registry-server <acrname>.azurecr.io --registry-username <user> --registry-password <pwd> `
+       --target-port 8080 --ingress external --min-replicas 1 --max-replicas 2 `
+       --secrets db-password=<sql-password> token-secret=<32+ char secret> `
+       --env-vars DB_SERVER=<server>.database.windows.net DB_DATABASE=PumpConfiguratorDB `
+                  DB_USERNAME=<sql-login> DB_PASSWORD=secretref:db-password `
+                  CONFIGURATION_TOKEN_SECRET=secretref:token-secret `
+                  API_ENVIRONMENT=<value> APP_ENVIRONMENT=<value>
+   ```
+   Use the registry admin login only for TEST; switch to a managed identity with the AcrPull role
+   for UAT and production. Move the two secrets to Azure Key Vault references (T105.4) before UAT.
+4. **Network access to the database.** Allow the app's outbound address in the SQL firewall for
+   TEST. For UAT and production use a VNet-integrated environment with a private endpoint.
+5. **Smoke test.** Open `https://<app-fqdn>/docs` (the app booted), then `/app` (the SPA loads),
+   then call a resolve endpoint for one Dean and one Fybroc model and compare the part number and
+   price with the local system.
+6. **Regression.** Point a local API at the Azure database (set `DB_SERVER`, `DB_USERNAME`,
+   `DB_PASSWORD`, `DB_DATABASE`) and run `run_all_fybroc_audits.py`. Many scripts hard-code a
+   `localhost` connection, so full audits against Azure need those scripts to accept a server
+   setting first (a small follow-up, not yet done).
+
+### Sign-in: a blocker for any public exposure
+
+- `src/api/auth.py` treats an unset `APP_ENVIRONMENT` as `development`. In that mode the API
+  returns a mock **admin** user, and any caller can send an `X-Dev-Assume-Role` header to become
+  any role. Anyone who can reach the URL has full access.
+- Any other value for `APP_ENVIRONMENT` switches to real token validation, which is not
+  implemented: every request that carries a token gets HTTP 501.
+- So until SPA U5 / T105.1 delivers Entra ID validation, a TEST deployment must stay private:
+  restrict ingress to known IP ranges, or turn on the Container Apps built-in authentication with
+  Microsoft Entra so only your organisation's users reach the site. Treat this as a gate, not a
+  suggestion.
+- Also fix the default so an unset `APP_ENVIRONMENT` is NOT development (T105.1) before UAT.
+
+### Release, rollback and CI/CD
+
+- Each deployment creates a new revision. Roll back by sending traffic to the previous revision.
+  Data rolls back by setting the previous `PriceBookVersion` or publication back to current (old
+  versions are kept).
+- Later (T105.5): a GitHub Actions workflow that signs in to Azure with OIDC, runs
+  `az acr build`, then `az containerapp update`. Today CI only tests and checks files.
+- The promotion runbook (deploy code, apply schema, publish data, run the audit gate, sign off)
+  is T105.5; this section is its Azure-specific part.
+
+### Done when (T110 exit)
+
+The container runs in Azure against an Azure-hosted copy of the database, `/docs`, `/app` and a
+Dean and a Fybroc resolve all work, access is restricted as above, secrets are not in the image or
+in Git, and the regression gate is green against that database.
+
+
+CHANGE (v1.39): Roadmap updated with owner statements and the Azure route (docs only; no
+code, data or schema change). Recorded: pricing is implemented for Dean and Fybroc from all
+engineering pricing documentation; every field shows the correct part-number code for its pump
+grouping and spec value (owner-confirmed, with the documented exceptions F1, F2 and the seal
+slot); the CPQ SPA received new features to improve how the CPQ works and its overall
+functionality is NOT complete (now IN PROGRESS, Section 12A part B, U160 row). Added Section 12B,
+the Azure Container Apps deployment pathway (T110), with the pre-deployment changes, the database
+choice, the sign-in gate (dev bypass is open until Entra validation exists), and rollback.
 
 CHANGE (v1.38): Roadmap brought up to date for team handoff (docs only; no code,
 data or schema change). Section 11 rows corrected to match the evidence: F180 (signoff
