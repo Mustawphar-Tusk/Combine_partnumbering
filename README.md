@@ -8,17 +8,20 @@ quoting platform (FastAPI + SQL Server, React SPA).
 - Database tables and relationships: [docs/database_architecture.md](docs/database_architecture.md)
 - Scripts (loaders, audits, gate): [scripts/README.md](scripts/README.md)
 
+**New team member? Follow [SETUP.md](SETUP.md).** It takes you from a clean machine to a running copy, including restoring the database from a backup into your own SQL Server.
+
 ## Prerequisites
 
 - Python managed by [uv](https://docs.astral.sh/uv/) (`pyproject.toml` + `uv.lock` are the source of truth; `requirements.txt` is kept only for the Dockerfile).
-- SQL Server reachable as `localhost` with Windows authentication and ODBC Driver 18 ([docs/SQL_SERVER_SETUP.md](docs/SQL_SERVER_SETUP.md)).
+- SQL Server 2025 or later, default instance reachable as `localhost`, with Windows authentication and ODBC Driver 18 ([docs/SQL_SERVER_SETUP.md](docs/SQL_SERVER_SETUP.md)).
 - Node.js + npm for the SPA.
 - The Excel source workbooks in `workbooks/Dean/` and `workbooks/Fybroc/`. They are gitignored, so they must be copied in separately.
 
 ## Setup
 
 ```powershell
-uv sync
+uv sync --locked
+# restore the database first: see SETUP.md steps 3 and 4
 copy config\api.env.example .env      # edit values; .env is gitignored
 cd spa; npm install; npm run build; cd ..
 ```
@@ -49,25 +52,17 @@ Every Dean, CPQ and Fybroc audit is listed in [scripts/README.md](scripts/README
 
 ## Database
 
-The data is **not** in the repository. There are two ways to get a working database:
+The data is **not** in the repository. Restore it from a backup into your own SQL Server:
+`uv run python scripts/install_database.py restore --file <path>.bak --database PumpConfiguratorDB`.
+The full steps (getting the `.bak`, giving SQL Server read access, checks) are in
+[SETUP.md](SETUP.md). To create the backup on the source machine:
+`uv run python scripts/install_database.py backup`.
 
-Use `scripts/install_database.py` (tested on a scratch database on 2026-08-27):
-
-1. **Copy everything (schema + data), recommended.** On the source machine:
-   `uv run python scripts/install_database.py backup`
-   (writes `%USERPROFILE%\SQLBackups\PumpConfiguratorDB_<date>.bak`; one-time setup so SQL Server can write there: `icacls "%USERPROFILE%\SQLBackups" /grant "NT Service\MSSQLSERVER:(OI)(CI)M"`). Copy the `.bak`
-   to the new server, then:
-   `uv run python scripts/install_database.py restore --file <path>.bak --database PumpConfiguratorDB`
-   Check with `compare` (see the script header). A restore to a test database matched the
-   live database on all 93 tables, all 64 procedures/views/functions and every row count.
-2. **Empty schema only:** `uv run python scripts/install_database.py schema --database <name>`
-   builds the schema from `sql/` and seeds the two families, price books and quote templates
-   (`sql/05`). A scratch build matched the live schema exactly. It **drops** an existing
-   database of that name only with `--replace`.
-
-The data cannot be rebuilt from `workbooks/` alone: the Dean config loader needs an active
-`cfg.MetadataPublication` that the Fybroc loaders and one-off fix-ups create. The loaders in
-[scripts/README.md](scripts/README.md) are for reloading data into an existing database.
+`uv run python scripts/install_database.py schema --database <name>` builds an **empty** schema
+from `sql/` plus a small seed (`sql/05`). It drops an existing database of that name only with
+`--replace`. The data cannot be rebuilt from `workbooks/` alone: the Dean config loader needs an
+active `cfg.MetadataPublication` that the Fybroc loaders and one-off fixes create. The loaders in
+[scripts/README.md](scripts/README.md) reload data into an existing database.
 
 ## Layout
 
